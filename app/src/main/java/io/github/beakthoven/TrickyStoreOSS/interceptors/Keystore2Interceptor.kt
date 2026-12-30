@@ -291,23 +291,6 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                 if (authorized != null && !authorized.allowed) {
                     return@runCatching errorReply(ResponseCode.PERMISSION_DENIED, "GET_INFO permission not granted")
                 }
-                // App-owned attestation keys and their TEE-signed children must be read
-                // from the real keystore so the original signature is preserved (A1).
-                // Generate-mode keys are synthesized by this module and never come from
-                // the TEE, so preservation must not apply to them.
-                val preservedUid = authorized?.key?.uid ?: callingUid
-                val preservedKey =
-                    if (PkgConfig.needGenerate(preservedUid)) {
-                        null
-                    } else {
-                        authorized?.key?.takeIf { AttestationChainCache.isPreserved(it.uid, it.alias) }
-                            ?: descriptor.alias?.takeIf { AttestationChainCache.isPreserved(callingUid, it) }
-                                ?.let { SecurityLevelInterceptor.Key(callingUid, it) }
-                    }
-                if (preservedKey != null) {
-                    SecurityLevelInterceptor.patchedResponses.remove(preservedKey)
-                    return@runCatching Skip
-                }
                 if (authorized?.provenance == SecurityLevelInterceptor.Companion.DescriptorProvenance.GRANT) {
                     val response = authorized.info?.response ?: SecurityLevelInterceptor.patchedResponses[authorized.key]
                     if (response != null) return@runCatching safeTypedObjectReply(response, "grant")
@@ -534,25 +517,39 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                     val alias = cachedKey?.alias ?: descriptor.alias
                         ?: response.metadata?.key?.nspace
                             ?.let { SecurityLevelInterceptor.findAliasForNspace(presentationUid, it) }
-                    if (alias != null &&
-                        !PkgConfig.needGenerate(presentationUid) &&
-                        AttestationChainCache.isPreserved(presentationUid, alias)
-                    ) {
-                        if (cachedKey != null) SecurityLevelInterceptor.patchedResponses.remove(cachedKey)
-                        return Skip
-                    }
-                    val isAttestKey = response.metadata?.authorizations?.any {
+                    // An app-owned PURPOSE_ATTEST_KEY key signs its children, so its own
+                    // leaf is virtualised as a CA backed by the same keybox chain that
+                    // re-signs those children (Honeypot A1 RootOfTrust parity).
+                    val replyAttestKey = response.metadata?.authorizations?.any {
                         it.keyParameter?.tag == Tag.PURPOSE &&
                             it.keyParameter?.value?.keyPurpose == KeyPurpose.ATTEST_KEY
                     } == true
-                    if (isAttestKey) return Skip
+                    val generateMode = PkgConfig.needGenerate(presentationUid)
+                    if (alias != null && replyAttestKey && !generateMode) {
+                        AttestationChainCache.markAttestKey(presentationUid, alias)
+                        // Drop any plain-hacked response cached before this key was
+                        // recognised as an attestation CA, so the read below rebuilds it
+                        // in the CA variant that children can verify against.
+                        if (cachedKey != null) SecurityLevelInterceptor.patchedResponses.remove(cachedKey)
+                    }
+                    val attestKeyCa =
+                        !generateMode &&
+                            (replyAttestKey ||
+                                (alias != null &&
+                                    AttestationChainCache.isAttestKey(presentationUid, alias)))
                     val cached = cachedKey?.let { SecurityLevelInterceptor.patchedResponses[it] }
                     if (cached != null) return createTypedObjectReply(cached)
                     val levels = CertificateHack.AttestationLevels.forUid(presentationUid)
                     val chain = CertificateUtils.run { response.getCertificateChain() }
                     if (chain != null && alias != null) {
                         val newChain =
-                            CertificateHack.hackCertificateChain(chain, presentationUid, alias, levels)
+                            CertificateHack.hackCertificateChain(
+                                chain,
+                                presentationUid,
+                                alias,
+                                levels,
+                                attestKeyCa = attestKeyCa,
+                            )
                         response.putCertificateChain(newChain).getOrThrow()
                     }
                     // Sync TEE characteristics for every algorithm, including AES/symmetric

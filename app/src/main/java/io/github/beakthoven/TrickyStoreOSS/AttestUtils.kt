@@ -35,6 +35,8 @@ import org.bouncycastle.asn1.ASN1TaggedObject
 import org.bouncycastle.cert.X509CertificateHolder
 
 val ATTESTATION_OID = ASN1ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17")
+val BASIC_CONSTRAINTS_OID = "2.5.29.19"
+val KEY_USAGE_OID = "2.5.29.15"
 
 object AttestUtils {
     data class AttestationData(

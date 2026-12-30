@@ -33,7 +33,10 @@ import org.bouncycastle.asn1.DEROctetString
 import org.bouncycastle.asn1.DERSequence
 import org.bouncycastle.asn1.DERTaggedObject
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier
+import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.KeyUsage
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers
 import org.bouncycastle.cert.X509CertificateHolder
 import org.bouncycastle.cert.X509v3CertificateBuilder
@@ -155,7 +158,11 @@ object CertificateHack {
         leafAlgorithms.clear()
     }
 
-    private fun hackLeaf(certificateChain: Array<Certificate>, levels: AttestationLevels): Array<Certificate>? {
+    private fun hackLeaf(
+        certificateChain: Array<Certificate>,
+        levels: AttestationLevels,
+        attestKeyCa: Boolean = false,
+    ): Array<Certificate>? {
         val leaf =
             CertificateUtils.certificateFactory.generateCertificate(ByteArrayInputStream(certificateChain[0].encoded))
                 as X509Certificate
@@ -180,6 +187,18 @@ object CertificateHack {
                 ?: KeyBoxUtils.keyboxes.entries.firstOrNull()?.value
                 ?: throw UnsupportedOperationException("No keybox for algorithm: $algorithm")
         val certs = LinkedList(keybox.certificates)
+        // Honeypot A1: an app-owned PURPOSE_ATTEST_KEY leaf signs the child keys it
+        // attests. The TEE does that with the real attest key, whose private key we
+        // cannot use after rewriting the RootOfTrust of both leaves. Advertising the
+        // keybox key as the attestation CA makes Cert(K_child).verify(K_attest.pub)
+        // succeed against the certificate we actually return, so K_norm and K_child
+        // can share one patched RootOfTrust instead of TEE-real vs keybox-spoofed.
+        val subjectPublicKey =
+            if (attestKeyCa) {
+                SubjectPublicKeyInfo.getInstance(keybox.keyPair.public.encoded)
+            } else {
+                leafHolder.subjectPublicKeyInfo
+            }
         val builder =
             X509v3CertificateBuilder(
                 X509CertificateHolder(certs[0].encoded).subject,
@@ -187,11 +206,21 @@ object CertificateHack {
                 leafHolder.notBefore,
                 leafHolder.notAfter,
                 leafHolder.subject,
-                leafHolder.subjectPublicKeyInfo,
+                subjectPublicKey,
             )
         builder.addExtension(hackAttestExtension(rootOfTrust, vector, encodables, teeIndex, levels))
+        val caManagedOids = if (attestKeyCa) setOf(BASIC_CONSTRAINTS_OID, KEY_USAGE_OID) else emptySet()
         leafHolder.extensions.extensionOIDs.forEach { oid ->
-            if (oid.id != ATTESTATION_OID.id) builder.addExtension(leafHolder.getExtension(oid))
+            if (oid.id == ATTESTATION_OID.id || oid.id in caManagedOids) return@forEach
+            builder.addExtension(leafHolder.getExtension(oid))
+        }
+        if (attestKeyCa) {
+            // Valid CA template for the key that actually signs the children. Stock
+            // KeyMint sets cA=true + keyCertSign on ATTEST_KEY leaves; this device's TA
+            // omits them (Honeypot OEM_X509_CA_OMITTED) which is only tolerated, so
+            // emit the honest template instead of relying on the quirk.
+            builder.addExtension(BasicConstraints(true))
+            builder.addExtension(KeyUsage(KeyUsage.keyCertSign or KeyUsage.digitalSignature))
         }
         val leafDigest = leaf.sigAlgName.substringBefore("with", "SHA256")
         val signer = buildLeafSigner(leafDigest, keybox.keyPair.private)
@@ -263,19 +292,33 @@ object CertificateHack {
         uid: Int,
         alias: String? = null,
         levels: AttestationLevels? = null,
+        attestKeyCa: Boolean = false,
     ): Array<Certificate> {
         if (certificateChain == null) throw UnsupportedOperationException("Certificate chain is null!")
         return try {
             val realPubKey = certificateChain[0].publicKey.encoded
-            if (alias != null) {
-                AttestationChainCache.resolve(uid, alias, realPubKey)?.let { cached ->
-                    Logger.d("Reusing cached attestation chain for uid=$uid alias=$alias")
+            // The CA variant is cached separately: the same alias must never be served
+            // a plain chain after it has been virtualised as an attestation CA.
+            val cacheAlias = alias?.let { if (attestKeyCa) it + AttestationChainCache.CA_VARIANT else it }
+            if (cacheAlias != null) {
+                AttestationChainCache.resolve(uid, cacheAlias, realPubKey)?.let { cached ->
+                    Logger.d("Reusing cached attestation chain for uid=$uid alias=$cacheAlias")
                     return cached
                 }
+            } else {
+                Logger.d("chain-cache BYPASS (no alias) uid=$uid")
             }
             val resolvedLevels = levels ?: AttestationLevels.forUid(uid)
-            val hacked = hackLeaf(certificateChain, resolvedLevels) ?: return certificateChain
-            if (alias != null) AttestationChainCache.store(uid, alias, realPubKey, hacked)
+            val hacked = hackLeaf(certificateChain, resolvedLevels, attestKeyCa) ?: return certificateChain
+            if (cacheAlias != null) {
+                AttestationChainCache.store(
+                    uid,
+                    cacheAlias,
+                    realPubKey,
+                    hacked,
+                    allowLeafKeyOverride = attestKeyCa,
+                )
+            }
             hacked
         } catch (t: Throwable) {
             Logger.e("Failed to hack certificate chain", t)

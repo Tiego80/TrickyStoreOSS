@@ -31,7 +31,11 @@ import java.util.concurrent.ConcurrentHashMap
 object AttestationChainCache {
     private const val CACHE_DIR = "/data/adb/tricky_store/attest_cache"
     private const val MAGIC = "TSOSS1"
-    private const val PRESERVED_FILE = "preserved_aliases.txt"
+    private const val ATTEST_KEY_FILE = "attest_key_aliases.txt"
+    /** Legacy name written by 3.1.0-219; still read so upgrades keep their marks. */
+    private const val LEGACY_PRESERVED_FILE = "preserved_aliases.txt"
+    /** Suffix marking the CA-virtualised variant of a chain (Honeypot A1). */
+    const val CA_VARIANT = "#ak"
 
     data class Key(val uid: Int, val alias: String)
 
@@ -42,14 +46,14 @@ object AttestationChainCache {
     )
 
     private val memory = ConcurrentHashMap<Key, Entry>()
-    private val preserved = ConcurrentHashMap<Key, Boolean>()
+    private val attestKeys = ConcurrentHashMap<Key, Boolean>()
     private val encoder: Base64.Encoder = Base64.getEncoder()
     private val decoder: Base64.Decoder = Base64.getDecoder()
 
     @Volatile private var cachedConfigFingerprint: String? = null
 
     init {
-        loadPreserved()
+        loadAttestKeys()
     }
 
     private fun fileFor(key: Key): File {
@@ -90,7 +94,11 @@ object AttestationChainCache {
         val key = Key(uid, alias)
         val pubHash = sha256(realLeafPublicKey)
         val fingerprint = configFingerprint()
-        val entry = memory[key] ?: readFromDisk(key) ?: return null
+        val entry = memory[key] ?: readFromDisk(key)
+        if (entry == null) {
+            Logger.d("chain-cache MISS (empty) uid=$uid alias=$alias pub=${pubHash.take(16)}")
+            return null
+        }
         if (entry.pubKeySha256 != pubHash || entry.configFingerprint != fingerprint) {
             Logger.d("Invalidating cached attestation chain for uid=$uid alias=$alias")
             remove(key)
@@ -106,85 +114,130 @@ object AttestationChainCache {
             return null
         }
         memory[key] = entry
+        Logger.d(
+            "chain-cache HIT uid=$uid alias=$alias leaf=${sha256(entry.chain[0]).take(16)} " +
+                "inter=${entry.chain.getOrNull(1)?.let { sha256(it).take(16) }}"
+        )
         return chain.toTypedArray()
     }
 
-    fun store(uid: Int, alias: String, realLeafPublicKey: ByteArray, chain: Array<Certificate>) {
+    fun store(
+        uid: Int,
+        alias: String,
+        realLeafPublicKey: ByteArray,
+        chain: Array<Certificate>,
+        allowLeafKeyOverride: Boolean = false,
+    ) {
         if (chain.isEmpty()) return
         val pubHash = sha256(realLeafPublicKey)
-        if (chain[0].publicKey.encoded?.let(::sha256) != pubHash) return
-        val entry = Entry(pubHash, configFingerprint(), chain.map { it.encoded }.toTypedArray())
+        if (!allowLeafKeyOverride && chain[0].publicKey.encoded?.let(::sha256) != pubHash) return
         val key = Key(uid, alias)
+        val encoded = chain.map { it.encoded }.toTypedArray()
+        // Determinism self-check: a persistent key must always rebuild to the same
+        // leaf bytes. Anything else means the signature is not deterministic (or a
+        // different keybox/config is in play) and shows up in logcat via this warning.
+        val previous = memory[key] ?: readFromDisk(key)
+        if (previous != null && previous.chain.isNotEmpty() &&
+            !previous.chain[0].contentEquals(encoded[0])
+        ) {
+            Logger.w(
+                "Chain rebuilt with different leaf bytes for uid=$uid alias=$alias " +
+                    "(prev=${sha256(previous.chain[0]).take(16)} curr=${sha256(encoded[0]).take(16)})"
+            )
+        }
+        val entry = Entry(pubHash, configFingerprint(), encoded)
         memory[key] = entry
         writeToDisk(key, entry)
+        Logger.d(
+            "chain-cache STORE uid=$uid alias=$alias leaf=${sha256(encoded[0]).take(16)} " +
+                "inter=${encoded.getOrNull(1)?.let { sha256(it).take(16) }}"
+        )
     }
 
-    /** Keys whose TEE-issued chain must stay untouched (app-owned ATTEST_KEY + its children). */
-    fun markPreserved(uid: Int, alias: String) {
+    /**
+     * Aliases that were generated as app-owned PURPOSE_ATTEST_KEY keys. Their leaf is
+     * virtualised as a keybox-signed CA (see CertificateHack.hackCertificateChain
+     * attestKeyCa=true) so that keys attested by them still verify against the
+     * returned attestation certificate while both sides carry the same RootOfTrust.
+     */
+    fun markAttestKey(uid: Int, alias: String) {
         val key = Key(uid, alias)
-        if (preserved.put(key, true) == null) persistPreserved()
+        if (attestKeys.putIfAbsent(key, true) == null) {
+            // Force one rebuild in the CA variant so cached plain chains are dropped.
+            remove(key)
+            persistAttestKeys()
+            Logger.i("Marked uid=$uid alias=$alias as app attestation key (CA variant)")
+        }
     }
 
-    fun isPreserved(uid: Int, alias: String): Boolean = preserved.containsKey(Key(uid, alias))
-
-    fun unmarkPreserved(uid: Int, alias: String) {
-        if (preserved.remove(Key(uid, alias)) != null) persistPreserved()
-    }
+    fun isAttestKey(uid: Int, alias: String): Boolean = attestKeys.containsKey(Key(uid, alias))
 
     fun remove(uid: Int, alias: String) = remove(Key(uid, alias))
 
     private fun remove(key: Key) {
         memory.remove(key)
+        memory.remove(Key(key.uid, key.alias + CA_VARIANT))
         runCatching { fileFor(key).delete() }
-        if (preserved.remove(key) != null) persistPreserved()
+        runCatching { fileFor(Key(key.uid, key.alias + CA_VARIANT)).delete() }
+        if (attestKeys.remove(key) != null) persistAttestKeys()
     }
 
     fun clear() {
         memory.clear()
-        preserved.clear()
+        attestKeys.clear()
         cachedConfigFingerprint = null
         runCatching {
             val dir = File(CACHE_DIR)
             if (dir.isDirectory) dir.listFiles()?.forEach { file ->
-                if (file.isFile && (file.extension == "chain" || file.name == PRESERVED_FILE)) file.delete()
+                if (file.isFile &&
+                    (file.extension == "chain" || file.name == ATTEST_KEY_FILE ||
+                        file.name == LEGACY_PRESERVED_FILE)
+                ) {
+                    file.delete()
+                }
             }
         }
     }
 
-    private fun preservedFile(): File = File(CACHE_DIR, PRESERVED_FILE)
+    private fun attestKeysFile(): File = File(CACHE_DIR, ATTEST_KEY_FILE)
 
-    private fun loadPreserved() {
+    private fun loadAttestKeys() {
+        listOf(attestKeysFile(), File(CACHE_DIR, LEGACY_PRESERVED_FILE)).forEach { file ->
+            readAttestKeyFile(file)
+        }
+    }
+
+    private fun readAttestKeyFile(file: File) {
         runCatching {
-            val file = preservedFile()
             if (!file.isFile) return@runCatching
             file.readLines().forEach { line ->
                 val parts = line.split('\t')
                 if (parts.size != 2) return@forEach
                 val uid = parts[0].toIntOrNull() ?: return@forEach
                 val alias = String(decoder.decode(parts[1]), Charsets.UTF_8)
-                preserved[Key(uid, alias)] = true
+                attestKeys[Key(uid, alias)] = true
             }
-        }.onFailure { Logger.w("Failed to load preserved attestation aliases: ${it.javaClass.simpleName}") }
+        }.onFailure { Logger.w("Failed to load attestation key aliases: ${it.javaClass.simpleName}") }
     }
 
-    private fun persistPreserved() {
+    private fun persistAttestKeys() {
         runCatching {
             val dir = File(CACHE_DIR)
             if (!dir.exists() && !dir.mkdirs()) return@runCatching
             val text = buildString {
-                preserved.keys.sortedWith(compareBy<Key> { it.uid }.thenBy { it.alias }).forEach { key ->
+                attestKeys.keys.sortedWith(compareBy<Key> { it.uid }.thenBy { it.alias }).forEach { key ->
                     append(key.uid).append('\t')
                         .append(encoder.encodeToString(key.alias.toByteArray(Charsets.UTF_8))).appendLine()
                 }
             }
-            val target = preservedFile()
+            val target = attestKeysFile()
             val tmp = File(dir, target.name + ".tmp")
             tmp.writeText(text)
             if (!tmp.renameTo(target)) {
                 target.writeText(text)
                 tmp.delete()
             }
-        }.onFailure { Logger.w("Failed to persist preserved attestation aliases: ${it.javaClass.simpleName}") }
+        }.onFailure { Logger.w("Failed to persist attestation key aliases: ${it.javaClass.simpleName}") }
     }
 
     private fun readFromDisk(key: Key): Entry? =

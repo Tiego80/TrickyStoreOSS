@@ -580,29 +580,28 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
                 val alias = keyDescriptor.alias
                 val levels = CertificateHack.AttestationLevels.forUid(callingUid)
 
-                // App-owned PURPOSE_ATTEST_KEY keys and their children are signed by the
-                // TEE's attestation key. Re-signing either leaf with the keybox breaks
-                // Cert(K_child).verify(K_attest.pub) (Honeypot A1). Keep the TEE chain
-                // byte-for-byte intact and remember the alias across restarts.
+                // App-owned PURPOSE_ATTEST_KEY keys sign the child keys they attest.
+                // Rewriting the RootOfTrust of both leaves would break
+                // Cert(K_child).verify(K_attest.pub) if the attest leaf kept the TEE
+                // public key (Honeypot A1 round 1), while leaving the child untouched
+                // produces a locked/boot-state split against K_norm (round 2).
+                // Virtualise the attest key as a keybox-backed CA so both leaves can
+                // carry the same patched RootOfTrust and still verify.
                 val isAppAttestKey =
                     params.any { it.tag == Tag.PURPOSE && it.value.keyPurpose == KeyPurpose.ATTEST_KEY } ||
                         metadata.authorizations?.any {
                             it.keyParameter?.tag == Tag.PURPOSE &&
                                 it.keyParameter?.value?.keyPurpose == KeyPurpose.ATTEST_KEY
                         } == true
-                if (isAppAttestKey || attestationKeyDescriptor != null) {
-                    if (alias != null) {
-                        val k = Key(callingUid, alias)
-                        AttestationChainCache.remove(callingUid, alias)
-                        AttestationChainCache.markPreserved(callingUid, alias)
-                        patchedResponses.remove(k)
-                        metadata.key?.nspace?.let { nspace ->
-                            if (nspace != 0L) keysByNspace[nspace] = k
-                        }
+                if (alias != null) {
+                    if (isAppAttestKey) {
+                        AttestationChainCache.markAttestKey(callingUid, alias)
                     }
-                    Logger.i("Preserving TEE-signed attestation chain uid=$callingUid alias=$alias")
-                    return@runCatching null
+                    // A key generated with setAttestKeyAlias must be re-signed by the
+                    // same key that now appears in the attest key's certificate.
+                    attestationKeyDescriptor?.alias?.let { AttestationChainCache.markAttestKey(callingUid, it) }
                 }
+                val attestKeyCa = isAppAttestKey && !PkgConfig.needGenerate(callingUid)
 
                 val chain =
                     with(CertificateUtils) {
@@ -612,8 +611,14 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
                         }
                     }
                 if (chain != null && alias != null) {
-                    AttestationChainCache.remove(callingUid, alias)
-                    val patched = CertificateHack.hackCertificateChain(chain, callingUid, alias, levels)
+                    val patched =
+                        CertificateHack.hackCertificateChain(
+                            chain,
+                            callingUid,
+                            alias,
+                            levels,
+                            attestKeyCa = attestKeyCa,
+                        )
                     metadata.putCertificateChain(patched).getOrThrow()
                     val response =
                         KeyEntryResponse().apply {
