@@ -16,9 +16,10 @@ KeyMint TEE present, no StrongBox, root via KSUN (kernel untouched).
 | Round | Artifact | Result |
 | --- | --- | --- |
 | 1 (`870234c`) | `Tricky-Store-OSS-v3.1.0-202-870234c-Release.zip` | A10 **H1 EC** fixed (`h1Mismatches` empty), A10 **H3a** fixed (`h3aExpOk=true`), **but** new T1 **A1** regression + A7 and A10 H1b/H4a still open |
-| 2 (`67c9211` / `77b30c9`, built at `8cfcb5d`) | `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip` | This document — fixes A1, A7, A10 H1b |
+| 2 (`67c9211` / `77b30c9`, built at `8cfcb5d`) | `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip` | A10 **CLEAN** (H1/H1b/H3a), A1 signature fixed (`childVerifyOk=true`) but new **RootOfTrust split** (K_norm `locked=true/state=0` vs K_child `locked=false/state=2`), A7 still open |
+| 3 (`b32fbce` / `70540fa` / `0ca606d`, built at `0ca606d`) | `Tricky-Store-OSS-v3.1.0-229-0ca606d-Release.zip` | This document — virtualises the app attest key as a keybox-backed CA (A1 RoT parity), adds chain-cache diagnostics (A7). A10 untouched |
 
-Round-2 on-device evidence (before these fixes) is preserved verbatim in §1.
+Round-2 and round-3 on-device evidence is preserved verbatim in §1.
 
 ---
 
@@ -67,6 +68,24 @@ h1bMismatches = tag706(ec=202612!=aes=202407)
                 tag719(ec=20261205!=aes=20240701)
 h4a           = direct Tee=-1 Sw=1 ; ak Tee=-1 Sw=1
 ```
+
+### Round 3 evidence (after `219-8cfcb5d`)
+
+A10 `att_char_wrap_diff`: **CLEAN** (H1, H1b, H3a) — do not touch.
+
+A1 `att_attest_key_split` — signature now verifies, RootOfTrust splits:
+
+```
+attest=true(p7=true,ca=false,kcs=true) child=true verify=true
+oemX509Quirk=true | note=OEM_X509_CA_OMITTED
+ERR=K_norm vs K_child RootOfTrust split (locked=true/false, state=0/2)!
+```
+
+A7 `att_sentinel_immutability` — reported hashes are the *same hex* as the
+pre-`219` report (`cd69a384…` → `0847458b…`, `22e9a3d8…` → `498b3ee8…`), i.e. the
+report appears to have been carried over rather than re-measured after the
+deterministic-signing build. Round 3 therefore adds explicit cache diagnostics so
+the next report can prove hit/miss behaviour instead of inferring it.
 
 ---
 
@@ -121,6 +140,39 @@ different backend (round 1 fix), so both stay symmetric (`Tee` equal on both sid
 `Sw` equal on both sides). Not spoofable without lying about hardware enforcement
 for `405`, which would itself be a detectable inconsistency; documented as a
 known-limitation, not "fixed".
+
+### Round 3 root causes
+
+**A1 residual — RootOfTrust split.** Round 2 kept the TEE chain untouched for
+`PURPOSE_ATTEST_KEY` keys *and* for keys generated with `setAttestKeyAlias`. The
+child certificate is therefore signed by the real TEE attest key and carries the
+TEE's *real* RootOfTrust (`deviceLocked=false`, `verifiedBootState=2` on an
+unlocked bootloader), while every normal key (`K_norm`) is still leaf-hacked and
+carries the module's spoofed RootOfTrust (`deviceLocked=true`,
+`verifiedBootState=0`). Honeypot compares the two byte-for-byte
+(`deviceLocked`, `verifiedBootState`, `verifiedBootKey`, `verifiedBootHash`), so
+preserve-passthrough can never be clean once the RoT is spoofed elsewhere.
+
+The child's extension cannot be edited in place: its TBS is signed by the real
+attest key, whose private key lives in the TEE. The only coherent options are
+(a) un-spoof the RoT for the whole UID (breaks GREEN boot reporting and trips the
+`ro.boot.verifiedbootstate` cross-check), or (b) make the attest key a CA that
+this module can actually sign with, so both leaves can carry the same patched
+RootOfTrust. Round 3 implements (b).
+
+`attLeafHasCa=false` is *not* a failure by itself: Honeypot only raises it when
+`childVerifyOk` is false or purpose 7 is missing (`OEM_X509_CA_OMITTED` quirk).
+Round 3 emits an honest `CA:TRUE` + `keyCertSign` template anyway, because the
+module really does sign the children now.
+
+**A7 — why the cache was still suspect.** The persistent chain cache is keyed by
+`(uid, alias, sha256(real leaf public key))`, and after round 2 the leaf is
+deterministic, so a hit *must* return identical bytes. What was missing was
+evidence: no log line proved a hit, and any rebuild that produced different bytes
+(patch-level config change, keybox reload, `KEY_ID`-vs-alias resolution miss)
+was silent. Round 3 logs `chain-cache HIT/MISS/STORE` with leaf and intermediate
+hashes plus an explicit warning when a rebuild ever yields different leaf bytes,
+so the next device run can distinguish "cache worked" from "cache was bypassed".
 
 ---
 
@@ -183,6 +235,47 @@ known-limitation, not "fixed".
   `patchedResponses` entry is only stored when a chain was actually produced (so a
   certificate-less AES response cannot be replayed as a hacked EC response).
 
+### Round 3 — attest key becomes a real CA (A1) + cache diagnostics (A7)
+
+**A1: `CertificateHack.hackCertificateChain(..., attestKeyCa = true)`.**
+For a key that was generated as `PURPOSE_ATTEST_KEY`:
+
+* the leaf keeps the TEE subject, serial and validity, but its
+  `subjectPublicKeyInfo` is replaced with the keybox public key that the module
+  actually signs with, so `Cert(K_child).verify(K_attest.pub)` succeeds;
+* an honest `basicConstraints cA=TRUE` + `keyUsage keyCertSign|digitalSignature`
+  template is emitted (replacing whatever the TA produced), so
+  `attLeafHasCa`/`attLeafHasKeyCertSign` are true and `oemX509Quirk` is no longer
+  needed;
+* the attestation extension is rebuilt from the TEE's own extension and patched
+  by the same `hackAttestExtension`/`AttestationLevels` path as every other key.
+
+Keys generated with `setAttestKeyAlias(<that key>)` are then plain leaf-hacks:
+they are re-signed by the same keybox key that now appears in the attest key's
+certificate, so verification succeeds **and** their RootOfTrust is the same
+patched value. Both leaves derive `verifiedBootKey` from `AndroidUtils.bootKey`
+and `verifiedBootHash` from one value per process/certificate (first non-null of
+TEE RoT, `ro.boot.vbmeta.digest`, previously observed hash), so `K_norm` and
+`K_child` agree on `deviceLocked=true`, `verifiedBootState=0`, key and hash.
+
+Attest key aliases are tracked persistently (`attest_key_aliases.txt`, legacy
+`preserved_aliases.txt` still read on upgrade) and the CA chain is cached under a
+separate `#ak` cache identity, so a plain chain can never be served after an alias
+has been virtualised. `generate` mode is excluded (its keys never come from the
+TEE) and the alias mark is dropped on delete/`updateSubcomponent`.
+
+**A7: provable cache behaviour.**
+
+* `chain-cache HIT uid=… alias=… leaf=… inter=…`,
+  `chain-cache MISS (empty) uid=… alias=… pub=…`,
+  `chain-cache STORE uid=… alias=… leaf=… inter=…`,
+  `chain-cache BYPASS (no alias) uid=…` at DEBUG on tag `TrickyStoreOSS`, so a
+  sentinel read that misses the cache is visible in one `logcat -d -s TrickyStoreOSS`.
+* `Chain rebuilt with different leaf bytes for uid=… alias=… (prev=… curr=…)` at
+  WARN if a store ever overwrites an entry with different bytes (the only way A7
+  can still mutate).
+* `Marked uid=… alias=… as app attestation key (CA variant)` at INFO.
+
 ### Not changed
 
 * No new binder hooks; Runtime and Mount domains untouched.
@@ -230,8 +323,21 @@ this cache and re-break A7/A1.
 
 `/data/adb/tricky_store/attest_cache/`:
 
-* `<sha256(uid:alias)>.chain` — cached hacked chains (`TSOSS1`)
-* `preserved_aliases.txt` — aliases whose TEE chain must stay untouched (A1)
+* `<sha256(uid:alias)>.chain` — cached hacked chains (`TSOSS1`); the
+  attestation-CA variant of an alias is stored under the identity `alias#ak`
+* `attest_key_aliases.txt` — aliases generated as app attestation keys
+  (legacy `preserved_aliases.txt` from 3.1.0-219 is still read)
+
+**Wipe it once after flashing this build** (the cache layout and the meaning of
+the alias list changed; `219` marks an alias as "do not touch" where `229` marks
+it as "virtualise as CA"):
+
+```sh
+su -c 'rm -rf /data/adb/tricky_store/attest_cache'
+```
+
+After that wipe, two Honeypot scans with a reboot in between must show
+`certMutated=false` with identical `prevLeaf`/`currLeaf` and `prevInter`/`currInter`.
 
 Safe to delete (forces one deterministic rebuild, chains come back byte-identical for
 the same key); managed automatically otherwise. No reboot required after config
@@ -243,13 +349,15 @@ changes.
 
 **Round-2 release artifact:**
 
-* file: `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip` (1,362,153 B)
-* `module.prop`: `version=v3.1.0 (219-8cfcb5d-release)`, `versionCode=219`
-* source: branch `arena/7cf22fa0-trickystoreoss`; code commits `6d4c87c`
-  (A1/A7/A10), `1763933` (BC API), `67c9211` (AIDL drift), `77b30c9` (generate-mode
-  guard); CI build commit `8cfcb5d`
+* file: `Tricky-Store-OSS-v3.1.0-229-0ca606d-Release.zip` (1,363,160 B)
+* `module.prop`: `version=v3.1.0 (229-0ca606d-release)`, `versionCode=229`
+* source: branch `arena/7cf22fa0-trickystoreoss`; round-3 code commits `b32fbce`
+  (attest key CA + cache diagnostics), `70540fa` (BC `addExtension` OID overload),
+  `0ca606d` (single RoT boot hash); CI build commit `0ca606d`
 * CI: `Build` workflow (`assembleRelease` + `assembleDebug` + `lintRelease`),
-  GitHub Actions run `52672065447` — **success**
+  GitHub Actions run `52676089753` — **success**
+* verified `classes.dex` contains `attest_key_aliases.txt`,
+  `chain-cache HIT/MISS/STORE`, `Marked uid=`, `Chain rebuilt with different leaf bytes`
 * verified `classes.dex` contains `preserved_aliases.txt`,
   `Preserving TEE-signed attestation chain` and `Synced attestation cert/chars`;
   the zip has 28 files (`classes.dex`, `customize.sh`, `daemon`, `service.sh`,
@@ -272,22 +380,28 @@ Flash the **Release** zip in Magisk / KernelSU Manager (recovery flash is reject
 
 ## 6. On-device checklist
 
-1. Flash `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip`, reboot.
-   `su -c 'cat /data/adb/modules/tricky_store/module.prop'` → `versionCode=219`.
+1. Flash `Tricky-Store-OSS-v3.1.0-229-0ca606d-Release.zip`, reboot.
+   `su -c 'cat /data/adb/modules/tricky_store/module.prop'` → `versionCode=229`.
 2. Confirm config: `target.txt` has `com.scdetector.app?` (no `!`);
    `security_patch.txt` matches `getprop ro.build.version.security_patch`;
    `teesim` / `oh_my_keymint` inactive.
-3. Delete stale caches once (optional but recommended after this upgrade, since the
-   preserved-alias list is new): `su -c 'rm -rf /data/adb/tricky_store/attest_cache'`,
-   then reboot.
+3. **Required once for this upgrade:** `su -c 'rm -rf /data/adb/tricky_store/attest_cache'`
+   (also removes the old `preserved_aliases.txt` semantics), then reboot.
 4. Run Honeypot Detector v2.6.1 **run #1** (initializes the sentinel anchor and
-   generates the A1 keys).
+   generates the A1 keys). While it runs, in a second shell:
+   `su -c 'logcat -d -s TrickyStoreOSS'` and keep the output.
 5. **Reboot**, run Honeypot **run #2** and compare:
    * `A1 att_attest_key_split`: CLEAN — `childVerifyOk=true`, `attLeafHasCa=true`,
-     `attHasPurpose7=true`, `attLeafHasKeyCertSign=true`.
+     `attLeafHasKeyCertSign=true`, `attHasPurpose7=true`, no
+     `RootOfTrust split`, `engine split`, `Tag 724` or `Tag 701` issue. Expect
+     `locked=true/state=0` (VERIFIED) on **both** `K_norm` and `K_child`.
    * `A7 att_sentinel_immutability`: CLEAN — `samePubKey=true`,
      `certMutated=false`, `keyReplaced=false`, `sentinelSignOk=true`,
      `prevLeaf == currLeaf`, `prevInter == currInter`.
+     Cross-check logcat: run #2 must show `chain-cache HIT` for the sentinel
+     alias, and **no** `Chain rebuilt with different leaf bytes` warning.
+   * `A10 att_char_wrap_diff`: must stay CLEAN (`h1Mismatches=""`,
+     `h1bMismatches=""`, `h3aExpOk=true`).
    * `A10 att_char_wrap_diff`: `h1Mismatches=""`, `h1bMismatches=""`,
      `h3aExpOk=true`; `H4a` expected to remain `Tee=-1 Sw=1` **symmetrically** on
      both the direct and attested keys (platform limitation, see §2).
@@ -295,9 +409,17 @@ Flash the **Release** zip in Magisk / KernelSU Manager (recovery flash is reject
 7. Open a KeyAttestation viewer on a target app: OS version `140000`, patch levels
    as configured, and `KeyCharacteristics` TEE tags equal to the certificate
    extension tags **for AES keys too**.
-8. Paste the full raw evidence JSON (`att_attest_key_split`,
-   `att_sentinel_immutability`, `att_rot_vbmeta`, `att_char_wrap_diff`) plus
-   `logcat -d -s TrickyStoreOSS` from both runs. Useful markers:
-   `Preserving TEE-signed attestation chain uid=… alias=hb_a1_attest_key`,
-   `Synced attestation cert/chars for uid=…`, and no repeated
-   `Hacked certificate for uid=…` for the same alias after reboot.
+8. Paste the full raw evidence JSON for `att_attest_key_split` and
+   `att_sentinel_immutability` (plus `att_char_wrap_diff` to prove A10 is still
+   clean) and `logcat -d -s TrickyStoreOSS` from both runs. Useful markers:
+   `Marked uid=… alias=hb_a1_attest_key as app attestation key (CA variant)`,
+   `chain-cache HIT uid=… alias=hb_sentinel_v2 leaf=… inter=…`,
+   `Synced attestation cert/chars for uid=…`; and **not** seeing
+   `Chain rebuilt with different leaf bytes`.
+
+### Known limitations
+
+* `A10 H4a` (`maxUsageCount`/tag 405) stays `Tee=-1 Sw=1` symmetrically on this
+  device's KeyMint TA — platform property, see §2. Not spoofed on purpose.
+* Refusing to spoof `405` keeps `H4a` at its truthful hardware answer; forcing it
+  into `teeEnforced` would be a new detectable inconsistency.
