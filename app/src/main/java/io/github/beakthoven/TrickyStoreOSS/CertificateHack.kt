@@ -219,8 +219,12 @@ object CertificateHack {
             // KeyMint sets cA=true + keyCertSign on ATTEST_KEY leaves; this device's TA
             // omits them (Honeypot OEM_X509_CA_OMITTED) which is only tolerated, so
             // emit the honest template instead of relying on the quirk.
-            builder.addExtension(BasicConstraints(true))
-            builder.addExtension(KeyUsage(KeyUsage.keyCertSign or KeyUsage.digitalSignature))
+            builder.addExtension(Extension.basicConstraints, true, BasicConstraints(true))
+            builder.addExtension(
+                Extension.keyUsage,
+                true,
+                KeyUsage(KeyUsage.keyCertSign or KeyUsage.digitalSignature),
+            )
         }
         val leafDigest = leaf.sigAlgName.substringBefore("with", "SHA256")
         val signer = buildLeafSigner(leafDigest, keybox.keyPair.private)
