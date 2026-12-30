@@ -155,7 +155,16 @@ normally managed automatically. No reboot required after config changes.
 
 ## 4. Build / flash instructions
 
-Local build (JDK 26 + Android SDK 37 + NDK 29.0.14206865 required):
+**Built release artifact for this branch:**
+`Tricky-Store-OSS-v3.1.0-202-870234c-Release.zip` (1.30 MB, `versionCode=205`,
+`v3.1.0 (205-827e192-release)`), produced by the `Build` workflow (`assembleRelease`
++ `lintRelease`) on commit `870234c` — GitHub Actions run `52664778243`.
+`classes.dex` was verified to contain the new `AttestationChainCache` /
+`AttestationLevels` code and `/data/adb/tricky_store/attest_cache` path; the zip
+contains `classes.dex`, `customize.sh`, `daemon`, `service.sh`, `module.prop`,
+keybox/target defaults and native libs for arm64-v8a, armeabi-v7a, x86, x86_64.
+
+Local rebuild (JDK 26 + Android SDK 37 + NDK 29.0.14206865 required):
 
 ```sh
 ./gradlew --parallel assembleRelease
@@ -166,10 +175,8 @@ Flash in Magisk / KernelSU Manager (recovery flash is rejected by `customize.sh`
 then reboot. Config files under `/data/adb/tricky_store/` are preserved across
 updates.
 
-> This sandbox has no JDK/Android SDK/NDK, and GitHub Actions is not enabled for the
-> current token, so **no release zip was produced here** — use CI or a local Android
-> toolchain to build the artifact from this branch. The code was reviewed statically
-> (types, call sites, brace/paren balance) but is **unverified on device**.
+> Build/lint passed in CI, but **runtime behavior is unverified on device** — no
+> Honeypot or Duck Detector can be executed in this environment.
 
 ---
 
