@@ -570,8 +570,12 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
                 data.enforceInterface(IKeystoreSecurityLevel.DESCRIPTOR)
                 val keyDescriptor = data.readTypedObject(KeyDescriptor.CREATOR) ?: return@runCatching null
                 recordRealKeygen(keyDescriptor.alias)
-                val attestationKeyDescriptor = data.readTypedObject(KeyDescriptor.CREATOR)
-                val params = data.createTypedArray(KeyParameter.CREATOR) ?: emptyArray()
+                // Tolerate AIDL layout drift: a failed read must not disable chain patching.
+                val attestationKeyDescriptor =
+                    runCatching { data.readTypedObject(KeyDescriptor.CREATOR) }.getOrNull()
+                val params =
+                    runCatching { data.createTypedArray(KeyParameter.CREATOR) }.getOrNull()
+                        ?: emptyArray()
                 val metadata = reply.readTypedObject(KeyMetadata.CREATOR) ?: return@runCatching null
                 val alias = keyDescriptor.alias
                 val levels = CertificateHack.AttestationLevels.forUid(callingUid)
