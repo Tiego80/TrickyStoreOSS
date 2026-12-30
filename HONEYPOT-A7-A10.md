@@ -16,7 +16,7 @@ KeyMint TEE present, no StrongBox, root via KSUN (kernel untouched).
 | Round | Artifact | Result |
 | --- | --- | --- |
 | 1 (`870234c`) | `Tricky-Store-OSS-v3.1.0-202-870234c-Release.zip` | A10 **H1 EC** fixed (`h1Mismatches` empty), A10 **H3a** fixed (`h3aExpOk=true`), **but** new T1 **A1** regression + A7 and A10 H1b/H4a still open |
-| 2 (`67c9211`, built at `e79cdab`) | `Tricky-Store-OSS-v3.1.0-215-e79cdab-Release.zip` | This document — fixes A1, A7, A10 H1b |
+| 2 (`67c9211` / `8e0e1b8`, built at `8cfcb5d`) | `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip` | This document — fixes A1, A7, A10 H1b |
 
 Round-2 on-device evidence (before these fixes) is preserved verbatim in §1.
 
@@ -243,12 +243,13 @@ changes.
 
 **Round-2 release artifact:**
 
-* file: `Tricky-Store-OSS-v3.1.0-215-e79cdab-Release.zip` (1,362,090 B)
-* `module.prop`: `version=v3.1.0 (215-e79cdab-release)`, `versionCode=215`
-* source: branch `arena/7cf22fa0-trickystoreoss`, code commit `67c9211`,
-  CI build commit `e79cdab`
+* file: `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip` (1,362,153 B)
+* `module.prop`: `version=v3.1.0 (219-8cfcb5d-release)`, `versionCode=219`
+* source: branch `arena/7cf22fa0-trickystoreoss`; code commits `6d4c87c`
+  (A1/A7/A10), `1763933` (BC API), `67c9211` (AIDL drift), `8e0e1b8` (generate-mode
+  guard); CI build commit `8cfcb5d`
 * CI: `Build` workflow (`assembleRelease` + `assembleDebug` + `lintRelease`),
-  GitHub Actions run `52671486719` — **success**
+  GitHub Actions run `52672065447` — **success**
 * verified `classes.dex` contains `preserved_aliases.txt`,
   `Preserving TEE-signed attestation chain` and `Synced attestation cert/chars`;
   the zip has 28 files (`classes.dex`, `customize.sh`, `daemon`, `service.sh`,
@@ -271,8 +272,8 @@ Flash the **Release** zip in Magisk / KernelSU Manager (recovery flash is reject
 
 ## 6. On-device checklist
 
-1. Flash `Tricky-Store-OSS-v3.1.0-215-e79cdab-Release.zip`, reboot.
-   `su -c 'cat /data/adb/modules/tricky_store/module.prop'` → `versionCode=215`.
+1. Flash `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip`, reboot.
+   `su -c 'cat /data/adb/modules/tricky_store/module.prop'` → `versionCode=219`.
 2. Confirm config: `target.txt` has `com.scdetector.app?` (no `!`);
    `security_patch.txt` matches `getprop ro.build.version.security_patch`;
    `teesim` / `oh_my_keymint` inactive.
