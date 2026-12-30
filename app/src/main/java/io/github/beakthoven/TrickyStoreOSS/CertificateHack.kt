@@ -105,6 +105,9 @@ object CertificateHack {
 
     val leafAlgorithms = ConcurrentHashMap<KeyIdentifier, String>()
 
+    /** First RootOfTrust hash seen in this process; keeps patched RoT identical per key. */
+    @Volatile private var observedBootHash: ByteArray? = null
+
     /** Keep existing callers working; they get config-derived levels. */
     fun patchAuthorizations(authorizations: Array<Authorization>?, uid: Int): Array<Authorization>? =
         patchAuthorizations(authorizations, AttestationLevels.forUid(uid))
@@ -381,9 +384,12 @@ object CertificateHack {
             Logger.e("Failed to get verified boot hash from original, using generated", t)
         }
 
-        if (verifiedBootHash == null) {
-            verifiedBootHash = AndroidUtils.getBootHashFromProp()
-        }
+        // Honeypot A1 compares RootOfTrust of a normal key against a key attested by an
+        // app attest key byte-for-byte. Reuse the first hash we ever saw so a certificate
+        // that omits it cannot introduce a mismatch between two keys of one device.
+        if (verifiedBootHash == null) verifiedBootHash = AndroidUtils.getBootHashFromProp()
+        if (verifiedBootHash == null) verifiedBootHash = observedBootHash
+        observedBootHash = verifiedBootHash
 
         val rootOfTrustElements =
             arrayOf(

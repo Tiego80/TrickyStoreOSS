@@ -1,6 +1,0 @@
-152:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:222:34 Argument type mismatch: actual type is 'BasicConstraints', but 'Extension!' was expected.
-153:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:223:34 Argument type mismatch: actual type is 'KeyUsage', but 'Extension!' was expected.
-158:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:222:34 Argument type mismatch: actual type is 'BasicConstraints', but 'Extension!' was expected.
-159:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:223:34 Argument type mismatch: actual type is 'KeyUsage', but 'Extension!' was expected.
-174:FAILURE: Build completed with 2 failures.
-619:BUILD FAILED in 2m 1s
