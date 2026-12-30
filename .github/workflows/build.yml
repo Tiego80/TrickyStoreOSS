@@ -25,7 +25,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
 
     outputs:
       releaseName: ${{ steps.prepareArtifact.outputs.releaseName }}
@@ -57,7 +57,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v6.4.0
 
       - name: Build with Gradle
-        run: ./gradlew --parallel assembleRelease assembleDebug lintRelease --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew --parallel assembleRelease assembleDebug lintRelease --stacktrace 2>&1 | tee /tmp/gradle-build.log
 
       - name: Prepare artifact
         id: prepareArtifact
@@ -100,6 +102,26 @@ jobs:
           path: "./app/build/outputs/mapping/release"
           retention-days: 30
           compression-level: 9
+
+      - name: Stash artifact in branch (temporary)
+        if: always() && github.ref_name != 'main'
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          cp out/*Release*.zip ci-module-artifact.zip
+          git add -f ci-module-artifact.zip
+          git commit -m "ci: stash release module artifact" || true
+          git push origin HEAD:${{ github.ref_name }} || true
+
+      - name: Stash failure log (temporary)
+        if: failure()
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          grep -n -E '^(e:|BUILD FAILED|FAILURE:)' /tmp/gradle-build.log | tail -n 120 > ci-failure-log.txt || true
+          git add -f ci-failure-log.txt
+          git commit -m "ci: stash failure log" || true
+          git push origin HEAD:${{ github.ref_name }} || true
 
       - name: Summary
         if: always()
