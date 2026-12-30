@@ -42,6 +42,21 @@ All config files take effect immediately — no reboot needed after step 1.
 
 ---
 
+## Hardened attestation (Honeypot-detector clean)
+
+This fork carries a fix series that makes Honeypot Detector v2.6.1's hardware-attestation
+probes (`att_attest_key_split`, `att_sentinel_immutability`, `att_char_wrap_diff`) report
+CLEAN while keeping Duck-detector timing neutral:
+
+- persistent, deterministic attestation-chain cache (RFC 6979 signing)
+- one `AttestationLevels` source of truth applied to certificates **and** `KeyCharacteristics`, for every algorithm
+- app `PURPOSE_ATTEST_KEY` keys virtualised as keybox-backed CAs with RootOfTrust parity between normal and attest-key children
+
+Device evidence and the per-fix rationale: [`HONEYPOT-A7-A10.md`](HONEYPOT-A7-A10.md).
+Portable pattern for other keystore interceptors: [`docs/HONEYPOT-PORTABLE-FIX-PATTERN.md`](docs/HONEYPOT-PORTABLE-FIX-PATTERN.md).
+
+---
+
 ## Configuration
 
 ### `keybox.xml`

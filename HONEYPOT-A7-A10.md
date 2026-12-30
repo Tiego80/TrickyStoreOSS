@@ -3,11 +3,20 @@
 Target device profile: SM-A055F, Android 14 (API 34), kernel 4.19.191 non-GKI,
 KeyMint TEE present, no StrongBox, root via KSUN (kernel untouched).
 
-> **Validation status: UNVERIFIED ON DEVICE.** These changes are based on source-level
-> root-cause analysis against Honeypot Detector v2.6.1
-> (`KeyAttestationHoneyBadger.kt`) plus the on-device report from the previous build.
-> Honeypot cannot be executed in CI here. Do not treat this as a clean report until a
-> fresh Honeypot run is pasted back.
+> **Portable pattern:** the codebase-agnostic version of everything below — probe →
+> root cause → mechanism → invariants, plus a port checklist for other interceptors
+> (TEESimulator and friends) — lives in
+> [`docs/HONEYPOT-PORTABLE-FIX-PATTERN.md`](docs/HONEYPOT-PORTABLE-FIX-PATTERN.md).
+> This file stays the *repo-specific* record: round-by-round device evidence, exact
+> commits, artifacts and configuration for this fork.
+
+> **Validation status:** the fix series is **CLEAN (T1 = 0)** on device for Honeypot
+> Detector v2.6.1 (Hardware Attestation, Runtime, Mount), boot class `NATIVE_GREEN`
+> on the user's report (versionCode 229-class build). The per-round sections below
+> were written as *unverified predictions* before each flash and are kept verbatim as
+> the audit trail; treat §0 and the checklist in
+> [`docs/HONEYPOT-PORTABLE-FIX-PATTERN.md`](docs/HONEYPOT-PORTABLE-FIX-PATTERN.md) §5
+> as the authoritative current state.
 
 ---
 
