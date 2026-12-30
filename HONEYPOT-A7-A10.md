@@ -1,208 +1,302 @@
-# Honeypot Detector v2.6.1 — A7 / A10 Hardware Attestation Fix Notes
+# Honeypot Detector v2.6.1 — A1 / A7 / A10 Hardware Attestation Fix Notes
 
 Target device profile: SM-A055F, Android 14 (API 34), kernel 4.19.191 non-GKI,
 KeyMint TEE present, no StrongBox, root via KSUN (kernel untouched).
 
 > **Validation status: UNVERIFIED ON DEVICE.** These changes are based on source-level
-> root-cause analysis against Honeypot Detector v2.6.1 (`KeyAttestationHoneyBadger.kt`)
-> and this fork. Honeypot cannot be executed in CI here. Do not treat this as a clean
-> report until a fresh Honeypot run is pasted back.
+> root-cause analysis against Honeypot Detector v2.6.1
+> (`KeyAttestationHoneyBadger.kt`) plus the on-device report from the previous build.
+> Honeypot cannot be executed in CI here. Do not treat this as a clean report until a
+> fresh Honeypot run is pasted back.
 
 ---
 
-## 1. Root causes
+## 0. Round history
 
-### A7 `att_sentinel_immutability` (T1, +70)
+| Round | Artifact | Result |
+| --- | --- | --- |
+| 1 (`870234c`) | `Tricky-Store-OSS-v3.1.0-202-870234c-Release.zip` | A10 **H1 EC** fixed (`h1Mismatches` empty), A10 **H3a** fixed (`h3aExpOk=true`), **but** new T1 **A1** regression + A7 and A10 H1b/H4a still open |
+| 2 (`67c9211`, built at `e79cdab`) | `Tricky-Store-OSS-v3.1.0-215-e79cdab-Release.zip` | This document — fixes A1, A7, A10 H1b |
 
-Honeypot keeps a persistent sentinel key (`hb_sentinel_v2`), saves the SHA-256 of
-`chain[0]` (leaf) and `chain[1]` (intermediate) plus the public key on first run,
-and on later runs compares them while live-verifying a signature against the leaf
-public key. `certMutated = (samePubKey && (prevLeaf != currLeaf || prevInter != currInter))`.
-
-In leaf-hack mode this fork rebuilds and **re-signs** the leaf on every
-`getKeyEntry` using the keybox private key. ECDSA uses a fresh random nonce per
-signature, so the rebuilt leaf is byte-different every time even when the real TEE
-certificate and public key are unchanged. In-memory `patchedResponses` masked this
-only while the same daemon instance stayed alive; after a keystore2/daemon restart
-(or if the key was not in `patchedResponses`), `getKeyEntry` re-hacked the chain and
-mutated the sentinel leaf. An intermediate hash change additionally indicates a
-keybox/chain rebuild (or a second keystore hook re-attesting on reads).
-
-### A10 `att_char_wrap_diff` (T1, +70)
-
-* **H1** compares `getKeyEntry` certificate `teeEnforced` tags `705` (osVersion),
-  `706` (osPatch), `718` (vendorPatch), `719` (bootPatch) against the TEE-level
-  `Authorization` tags in the same `KeyEntryResponse`.
-* **H1b** checks that an EC attested key and a plain AES key have identical TEE
-  characteristics for those four tags.
-
-Before this patch:
-* `CertificateHack.hackAttestExtension` **overwrote** tag `705` with
-  `AndroidUtils.osVersion` (sourced from the startup probe certificate, which can
-  be spoofed by another keystore module to 160000 on an A14 device) and injected
-  patch tags from `Build.VERSION.SECURITY_PATCH` (e.g. 202612 / 20261205).
-* `CertificateHack.patchAuthorizations` patched only `706/718/719` and **never**
-  `Tag.OS_VERSION` (705). If a response bypassed that patch, all four TEE
-  characteristics stayed at the truthful TEE values (140000 / 202407 / 20240701).
-  Result: cert 160000/202612/20261205/20261205 vs chars 140000/202407/20240701/20240701.
-
-* **H3a** (`h3aExpOk=false`, keystore `-33` `KM_ERROR_INVALID_KEY_BLOB`) is a
-  control-vs-experiment `importWrappedKey` differential: a normal
-  `PURPOSE_WRAP_KEY` key succeeds, while an RSA `PURPOSE_WRAP_KEY` generated with
-  `setAttestKeyAlias(appOwnedAttestKey)` fails. That happens when a keygen with a
-  designated app-owned attestation key is forced into a software/virtualized TA:
-  the wrapping key blob is not usable by the TEE's `importWrappedKey`.
-* **H4a** (`setMaxUsageCount(1)` differential, TEE paths `-1` vs software `1`)
-  checks that `tag 405` (usageCountLimit) lands in `teeEnforced` for both the
-  direct key and the app-attest-key-attested key. Forcing that second path to
-  software puts `405` in `swEnforced` instead, producing the differential.
+Round-2 on-device evidence (before these fixes) is preserved verbatim in §1.
 
 ---
 
-## 2. Patch approach
+## 1. On-device failure evidence (round 1 → round 2 work)
 
-### A7 — persistent key-bound chain cache (`AttestationChainCache.kt`)
+### A1 `att_attest_key_split` — NEW T1 regression
 
-* Cache the final hacked chain (leaf + intermediates) per `(uid, alias, SHA-256 of
-  real leaf public key)` both in memory and on disk at
-  `/data/adb/tricky_store/attest_cache/<sha256(uid:alias)>.chain`.
-* `CertificateHack.hackCertificateChain` resolves the cache using the alias and
-  public key before doing any DER parsing or signing; on hit it returns the exact
-  same leaf and intermediate bytes. The public-key check guarantees a rotated or
-  replaced key cannot receive a stale chain.
-* Invalidation: `deleteKey`, `importKey` overwrite (`cleanupKey`),
-  `updateSubcomponent`, and config fingerprint changes (keybox certificates,
-  global patch config, OS version, boot key). Config reloads recompute the
-  fingerprint **without** deleting unchanged entries, so chains survive daemon
-  restarts and reboots.
-* Bonus: cache hits avoid ECDSA signing on the hot `getKeyEntry` path — no added
-  sleeps or heavy work, so the Duck timing ratio is unaffected/improved.
+```
+Cert(K_child).verify(K_attest.pub) FAILED (Patch Mode resign break!)
+K_attest leaf missing BasicConstraints cA=true (and purpose7=true, verify=false)
+attest=true(p7=true,ca=false,kcs=true) child=true verify=false
+attLeafHasCa=false attHasPurpose7=true childVerifyOk=false
+```
 
-### A10 — coherent dual-update of cert extension and KeyCharacteristics
+The probe (`hb_a1_attest_key`) generates an app-owned attestation key
+(`PURPOSE_ATTEST_KEY`, EC P-256), then generates a child key with
+`setAttestKeyAlias(<attest key>)` and checks:
 
-* New `CertificateHack.AttestationLevels` is the **single source of truth** for
-  `705 / 706 / 718 / 719`, applied identically to:
-  1. `hackAttestExtension` (certificate `teeEnforced`), and
-  2. `patchAuthorizations` (`KeyEntryResponse.metadata.authorizations` TEE tags,
-     including `Tag.OS_VERSION`, which was previously never synced).
-* `osVersion` is now taken from the TEE's own `OS_VERSION` authorization captured
-  during `AttestUtils.probe()` (`AttestationData.teeOsVersion`), not from a possibly
-  spoofed probe certificate. On this A14 device that is `140000`, which also
-  removes Honeypot A7's "Tag 705 osVersion major split" hard issue (160000 = A16).
-* Patch levels keep the TrickyStore config semantics: default mirrors
-  `ro.build.version.security_patch` (e.g. `202612` / `20261205`, satisfying A7's
-  same-partition SPL check), `device_default` keeps the real TEE values on **both**
-  sides, and `no` omits the tag on **both** sides.
-* `patchAuthorizations` adds a missing TEE authorization tag when the cert emits it
-  but the authorization list omitted it, so the two views cannot silently diverge.
-* H3a/H4a: `SecurityLevelInterceptor` now forwards `generateKey` to the real TEE
-  whenever the designated attestation key is a real hardware key (`info == null`),
-  even if `generate` mode is enabled for the UID. This keeps app-attest-key-attested
-  wrapping keys and `maxUsageCount` keys on the same TEE backend as the control key
-  (no `-33` software/TEE split, no TEE/SW `405` differential).
-* No new binder hooks, no changes to Runtime/Mount paths, no arbitrary sleeps.
+* `childLeaf.verify(attLeaf.publicKey)` must succeed (the TEE signs `K_child` with
+  `K_attest`), and
+* `K_attest`'s leaf must be a usable attesting CA (`basicConstraints cA=true`,
+  `keyUsage[5]=keyCertSign`, TEE-enforced `purpose 7`).
+
+Honeypot only forgives missing `cA`/`keyCertSign` when **both** `childVerifyOk` *and*
+`attHasPurpose7` hold (`oemX509Quirk`). Here purpose 7 was present but the child
+signature check failed, so both hard issues fired.
+
+### A7 `att_sentinel_immutability` — still T1
+
+```
+samePubKey=true certMutated=true keyReplaced=false sentinelSignOk=true
+prevLeaf cd69a384f331… → currLeaf 0847458b2063…
+prevInter 22e9a3d8…   → currInter 498b3ee8…
+```
+
+Public key never changed and signing still worked, but the leaf **and** the
+intermediate DER changed between runs.
+
+### A10 `att_char_wrap_diff` — residual
+
+```
+h1Mismatches  = ""                                            (good)
+h3aExpOk      = true                                          (good)
+h1bMismatches = tag706(ec=202612!=aes=202407)
+                tag718(ec=20261205!=aes=20240701)
+                tag719(ec=20261205!=aes=20240701)
+h4a           = direct Tee=-1 Sw=1 ; ak Tee=-1 Sw=1
+```
 
 ---
 
-## 3. Configuration
+## 2. Root causes (round 2)
+
+### A1 — the leaf-hack re-signed the attestation key itself
+
+`SecurityLevelInterceptor.onPostTransact` and `Keystore2Interceptor.onPostTransact`
+called `CertificateHack.hackCertificateChain()` on **every** successful
+`generateKey` / `getKeyEntry` reply, with no notion of key purpose. That means:
+
+1. The TEE-produced `K_attest` leaf (purpose 7, `cA=true`, `keyCertSign`, signed by
+   the vendor attestation key) was **replaced** by a keybox-signed leaf built from
+   `X509v3CertificateBuilder`. The replacement kept the TEE leaf's public key but
+   **not** its signature and not necessarily its `basicConstraints`/`keyUsage`
+   copy, so `attLeafHasCa=false` while `attHasPurpose7=true`.
+2. The child key's leaf was replaced the same way — it was signed by the **keybox**
+   key instead of `K_attest`, so `childLeaf.verify(attLeaf.publicKey)` failed.
+
+Net effect: two independently keybox-signed leaves that no longer form an
+`attest → child` signature pair. Hence "Patch Mode resign break".
+
+### A7 — non-deterministic ECDSA + un-cached read paths
+
+1. **Fresh ECDSA nonce per resign.** `JcaContentSignerBuilder("SHA256withECDSA")`
+   signs with a random nonce, so the same input (same real TEE leaf, same keybox)
+   produces a *different* leaf DER every time. Any cache miss therefore mutates the
+   leaf hash even when nothing actually changed. Persisting `patchedResponses`
+   alone cannot survive `keystore2` restart / reboot.
+2. **Un-cached read paths.** The cache key is `(uid, alias, real leaf pubkey)`, but
+   `getKeyEntry` is frequently called with a `KEY_ID` descriptor (`nspace` +
+   `domain`), where `descriptor.alias == null`. Those reads fell through to
+   `hackCertificateChain(chain, uid, alias = null, …)`, which bypassed the alias
+   cache entirely and re-signed. That also explains the *intermediate* hash change:
+   a cache-missed alias rebuilds the whole chain.
+
+### A10 H1b — characteristics patch gated behind "has a certificate"
+
+Both post-hooks applied `patchAuthorizations()` **inside** `if (chain != null)`.
+An AES/symmetric key has no certificate chain, so its `KeyCharacteristics` were
+never touched and kept the stock TEE values (`202407` / `20240701`), while EC keys
+got the spoofed `202612` / `20261205`. EC and AES therefore disagreed (H1b), even
+though cert↔chars agreed for EC (H1 was already clean).
+
+### A10 H4a — `maxUsageCount` never lands in `teeEnforced`
+
+`direct Tee=-1 Sw=1` for both the direct key and the app-attest-key-attested key
+makes this a **platform/TEE property**, not a module-induced split: this KeyMint TA
+on the A055F does not enforce tag `405` (`usageCountLimit`) in hardware for either
+path — both go to `swEnforced`. The module no longer moves the attested path to a
+different backend (round 1 fix), so both stay symmetric (`Tee` equal on both sides,
+`Sw` equal on both sides). Not spoofable without lying about hardware enforcement
+for `405`, which would itself be a detectable inconsistency; documented as a
+known-limitation, not "fixed".
+
+---
+
+## 3. Patch approach (round 2)
+
+### A1 — preserve TEE attestation chains end to end
+
+* `AttestationChainCache` gained a persisted "preserved" alias set
+  (`/data/adb/tricky_store/attest_cache/preserved_aliases.txt`, `uid \t base64(alias)`),
+  loaded at daemon start, so it survives reboot.
+* `SecurityLevelInterceptor` `generateKey` post-hook now parses the AIDL arguments
+  (`key`, `attestationKey`, `params`) and detects attestation keys via
+  `Tag.PURPOSE == KeyPurpose.ATTEST_KEY` in the request params **or** in the reply's
+  authorizations. If the key is itself an attestation key, or the keygen used a
+  designated attestation key, the alias is marked preserved and the reply is passed
+  through **unmodified** — the TEE chain (and therefore
+  `Cert(K_child).verify(K_attest.pub)`, `cA=true`, `keyCertSign`, purpose 7) stays
+  byte-identical to what the TA produced.
+* `Keystore2Interceptor.getKeyEntry` pre-hook short-circuits to `Skip` for preserved
+  aliases (and drops any stale `patchedResponses` entry), so the read returns the raw
+  TEE chain. The post-hook repeats the check (alias from descriptor, from the
+  resolved key, or via `findAliasForNspace`) and also skips keys whose reply
+  authorizations carry purpose 7.
+* Preserved aliases are removed from the set on `deleteKey` / `updateSubcomponent` /
+  `cleanupKey` (via `AttestationChainCache.remove`), so a deleted-and-recreated
+  attestation key is re-evaluated from scratch.
+* Normal app keys are unaffected: they still get the keybox leaf-hack chain, and
+  nothing about the chain shape changes for them (same builder, same extensions,
+  same intermediate/root).
+
+### A7 — byte-identical chains on every path
+
+* **RFC 6979 deterministic ECDSA** for EC keyboxes (`CertificateHack.buildLeafSigner`):
+  `ECDSASigner(HMacDSAKCalculator(SHA-xxx))` seeded from the keybox private key
+  (`PrivateKeyFactory.createKey(PrivateKeyInfo)` → `ECPrivateKeyParameters`),
+  emitting a DER `SEQUENCE{r,s}` with the matching `ecdsa-with-SHA*`
+  `AlgorithmIdentifier`. RSA keyboxes are already deterministic (PKCS#1 v1.5).
+  Result: for identical input (real leaf, serial, validity, keybox) the rebuilt leaf
+  is **always** the same bytes — cache hits, cache misses, daemon restarts and
+  reboots all yield the identical `chain[0]`/`chain[1]` hashes.
+* `getKeyEntry` now resolves the alias for `KEY_ID` descriptors via
+  `findAliasForNspace(uid, nspace)`, so namespace reads hit the same
+  `(uid, alias, real leaf pubkey)` cache entry instead of re-signing with
+  `alias = null`. Combined with the existing persistence
+  (`attest_cache/<sha256(uid:alias)>.chain`, `TSOSS1`) this covers every path the
+  sentinel probe uses: `generateKey`, `getKeyEntry` by alias, `getKeyEntry` by
+  namespace, grant reads, and post-restart reads.
+* Still no sleeps and no extra work on cache hits (deterministic signing is also
+  cheaper than `SecureRandom`-backed ECDSA), so the Duck timing ratio is unaffected.
+
+### A10 H1b — one level policy for every algorithm
+
+* `patchAuthorizations(metadata.authorizations, levels)` is now applied to **every**
+  successful `generateKey` reply and **every** `getKeyEntry` reply, whether or not
+  the key has a certificate. AES/HMAC/symmetric keys therefore report the same
+  `705/706/718/719` TEE values as EC keys — one `AttestationLevels` object per UID
+  feeding both the certificate extension and the characteristics.
+* Chain patching and characteristics patching were split into independent steps, so
+  a missing/absent certificate can never again disable level syncing. The
+  `patchedResponses` entry is only stored when a chain was actually produced (so a
+  certificate-less AES response cannot be replayed as a hacked EC response).
+
+### Not changed
+
+* No new binder hooks; Runtime and Mount domains untouched.
+* No kernel/root-stack changes.
+* Leaf-hack remains the default (no generate-mode requirement).
+
+---
+
+## 4. Configuration
 
 ### `target.txt` (`/data/adb/tricky_store/target.txt`)
 
-Use **leaf-hack** (auto mode on a TEE-working device already selects leaf-hack; the
-`?` suffix forces it explicitly). Add the Honeypot package if it is not already
-present, and do **not** mark it with `!` (generate mode):
+Use **leaf-hack** — `?` forces it explicitly:
 
 ```
 com.scdetector.app?
 ```
 
-Do not use `!` for any app whose keygen you want Honeypot/KeyAttestation to inspect;
+Do **not** mark Honeypot (or any keygen-inspection target) with `!` (generate mode);
 generate mode creates software keys and reintroduces wrapped-import / usage-count
 differentials.
 
 ### `security_patch.txt` (`/data/adb/tricky_store/security_patch.txt`)
 
-Leave unset (mirrors `ro.build.version.security_patch`) or align with the system
-patch property:
+Leave unset (mirrors `ro.build.version.security_patch`), or align with the system
+property. Whatever you set feeds the single `AttestationLevels` used for the
+certificate extension **and** the KeyCharacteristics of **all** algorithms:
 
 ```
-# default: mirror Build.VERSION.SECURITY_PATCH on both cert and characteristics
 system=2026-12-05
 vendor=2026-12-05
 boot=2026-12-05
 ```
 
-`device_default` and `no` remain supported and are now applied coherently to both
-the certificate and KeyCharacteristics. Verify `ro.build.version.security_patch`
-matches the dates you put here, otherwise A7 `att_rot_vbmeta` will still flag
-`osPatchLevel mismatch: cert != Build`.
+`device_default` keeps the true TEE values everywhere; `no` omits the tags
+everywhere. Either is coherent — what must never happen is EC-spoofed + AES-stock.
 
 ### Conflicting keystore modules
 
-`module/customize.sh` marks `oh_my_keymint` and `teesim` for removal on install.
-For a deterministic result, flash this module **without** TEESimulator enabled: two
-independent keystore2 interceptors can race on `getKeyEntry`/`generateKey`, and a
-module that re-attests keys on every read will bypass this cache. If you intentionally
-keep TEESimulator, disable it first and re-test A7/A10 before attributing a failure
-to this fork.
+`module/customize.sh` removes `oh_my_keymint` / `teesim` on install. Keep it that
+way: a second keystore2 interceptor that re-attests keys on every read will bypass
+this cache and re-break A7/A1.
 
 ### Cache directory
 
-`/data/adb/tricky_store/attest_cache/` — safe to delete to force one fresh rebuild;
-normally managed automatically. No reboot required after config changes.
+`/data/adb/tricky_store/attest_cache/`:
+
+* `<sha256(uid:alias)>.chain` — cached hacked chains (`TSOSS1`)
+* `preserved_aliases.txt` — aliases whose TEE chain must stay untouched (A1)
+
+Safe to delete (forces one deterministic rebuild, chains come back byte-identical for
+the same key); managed automatically otherwise. No reboot required after config
+changes.
 
 ---
 
-## 4. Build / flash instructions
+## 5. Build / flash
 
-**Built release artifact for this branch:**
-`Tricky-Store-OSS-v3.1.0-202-870234c-Release.zip` (1.30 MB, `versionCode=205`,
-`v3.1.0 (205-827e192-release)`), produced by the `Build` workflow (`assembleRelease`
-+ `lintRelease`) on commit `870234c` — GitHub Actions run `52664778243`.
-`classes.dex` was verified to contain the new `AttestationChainCache` /
-`AttestationLevels` code and `/data/adb/tricky_store/attest_cache` path; the zip
-contains `classes.dex`, `customize.sh`, `daemon`, `service.sh`, `module.prop`,
-keybox/target defaults and native libs for arm64-v8a, armeabi-v7a, x86, x86_64.
+**Round-2 release artifact:**
 
-Local rebuild (JDK 26 + Android SDK 37 + NDK 29.0.14206865 required):
+* file: `Tricky-Store-OSS-v3.1.0-215-e79cdab-Release.zip` (1,362,090 B)
+* `module.prop`: `version=v3.1.0 (215-e79cdab-release)`, `versionCode=215`
+* source: branch `arena/7cf22fa0-trickystoreoss`, code commit `67c9211`,
+  CI build commit `e79cdab`
+* CI: `Build` workflow (`assembleRelease` + `assembleDebug` + `lintRelease`),
+  GitHub Actions run `52671486719` — **success**
+* verified `classes.dex` contains `preserved_aliases.txt`,
+  `Preserving TEE-signed attestation chain` and `Synced attestation cert/chars`;
+  the zip has 28 files (`classes.dex`, `customize.sh`, `daemon`, `service.sh`,
+  `module.prop`, keybox/target defaults, native libs for arm64-v8a, armeabi-v7a,
+  x86, x86_64)
+
+Local rebuild (JDK 26 + Android SDK 37 + NDK 29.0.14206865):
 
 ```sh
 ./gradlew --parallel assembleRelease
 # output: out/Tricky-Store-OSS-v3.1.0-<count>-<hash>-Release.zip
 ```
 
-Flash in Magisk / KernelSU Manager (recovery flash is rejected by `customize.sh`),
-then reboot. Config files under `/data/adb/tricky_store/` are preserved across
-updates.
+Flash the **Release** zip in Magisk / KernelSU Manager (recovery flash is rejected by
+`customize.sh`), then reboot. Files under `/data/adb/tricky_store/` survive updates.
 
-> Build/lint passed in CI, but **runtime behavior is unverified on device** — no
-> Honeypot or Duck Detector can be executed in this environment.
+> Build + `lintRelease` passed in CI; **runtime behavior is unverified on device**.
 
 ---
 
-## 5. On-device test checklist
+## 6. On-device checklist
 
-1. Flash the release zip from this branch, reboot, confirm the module is active:
-   `su -c 'cat /data/adb/modules/tricky_store/module.prop'` and
-   `logcat -d -s TrickyStoreOSS` (no `Failed to hack certificate chain` spam).
-2. Confirm config:
-   * `/data/adb/tricky_store/target.txt` contains `com.scdetector.app?` (no `!`).
-   * `/data/adb/tricky_store/security_patch.txt` matches `getprop ro.build.version.security_patch`.
-   * `teesim` / `oh_my_keymint` are not active (`ls /data/adb/modules`).
-3. Run Honeypot Detector v2.6.1 once to initialize the sentinel anchor
-   (`att_sentinel_immutability` CLEAN, "initialized ...").
-4. **Reboot** (or force-restart keystore2 / re-flash) and run Honeypot a second time:
-   * `A7 att_sentinel_immutability`: CLEAN, `samePubKey=true`, `certMutated=false`,
-     `sentinelSignOk=true`, identical `prevLeaf/currLeaf` and `prevInter/currInter`.
-   * `A10 att_char_wrap_diff`: CLEAN / no `H1`, `H1b`, `H3a`, `H4a` hard issues;
-     `h1Mismatches=""`, `h1bMismatches=""`, `h3aCtrlOk == h3aExpOk`,
-     `h4aDirectTee == h4aAkTee` (both 1).
-   * `A7 att_rot_vbmeta`: check `tag705OsVer` is 140000 (A14) and `certOsPatch`
-     equals `buildSecurityPatch` YYYYMM.
-5. Run Duck Detector: timing ratio must stay ≤ ~1.1x / "Not positive".
-6. Run a KeyAttestation viewer on a target app and verify:
-   * OS version = 140000, patch levels = configured values,
-   * `KeyCharacteristics` TEE tags equal the certificate extension tags.
-7. If anything still fails, paste the full Honeypot raw evidence JSON
-   (`att_sentinel_immutability`, `att_rot_vbmeta`, `att_vts_char_wrap_diff`) plus
-   `logcat -d -s TrickyStoreOSS` for the two runs.
+1. Flash `Tricky-Store-OSS-v3.1.0-215-e79cdab-Release.zip`, reboot.
+   `su -c 'cat /data/adb/modules/tricky_store/module.prop'` → `versionCode=215`.
+2. Confirm config: `target.txt` has `com.scdetector.app?` (no `!`);
+   `security_patch.txt` matches `getprop ro.build.version.security_patch`;
+   `teesim` / `oh_my_keymint` inactive.
+3. Delete stale caches once (optional but recommended after this upgrade, since the
+   preserved-alias list is new): `su -c 'rm -rf /data/adb/tricky_store/attest_cache'`,
+   then reboot.
+4. Run Honeypot Detector v2.6.1 **run #1** (initializes the sentinel anchor and
+   generates the A1 keys).
+5. **Reboot**, run Honeypot **run #2** and compare:
+   * `A1 att_attest_key_split`: CLEAN — `childVerifyOk=true`, `attLeafHasCa=true`,
+     `attHasPurpose7=true`, `attLeafHasKeyCertSign=true`.
+   * `A7 att_sentinel_immutability`: CLEAN — `samePubKey=true`,
+     `certMutated=false`, `keyReplaced=false`, `sentinelSignOk=true`,
+     `prevLeaf == currLeaf`, `prevInter == currInter`.
+   * `A10 att_char_wrap_diff`: `h1Mismatches=""`, `h1bMismatches=""`,
+     `h3aExpOk=true`; `H4a` expected to remain `Tee=-1 Sw=1` **symmetrically** on
+     both the direct and attested keys (platform limitation, see §2).
+6. Run Duck Detector: timing ratio must stay ≤ ~1.1x / "Not positive".
+7. Open a KeyAttestation viewer on a target app: OS version `140000`, patch levels
+   as configured, and `KeyCharacteristics` TEE tags equal to the certificate
+   extension tags **for AES keys too**.
+8. Paste the full raw evidence JSON (`att_attest_key_split`,
+   `att_sentinel_immutability`, `att_rot_vbmeta`, `att_char_wrap_diff`) plus
+   `logcat -d -s TrickyStoreOSS` from both runs. Useful markers:
+   `Preserving TEE-signed attestation chain uid=… alias=hb_a1_attest_key`,
+   `Synced attestation cert/chars for uid=…`, and no repeated
+   `Hacked certificate for uid=…` for the same alias after reboot.
