@@ -14,6 +14,7 @@ import android.system.keystore2.IKeystoreService
 import android.system.keystore2.KeyDescriptor
 import android.system.keystore2.KeyEntryResponse
 import android.system.keystore2.ResponseCode
+import io.github.beakthoven.TrickyStoreOSS.AttestationChainCache
 import io.github.beakthoven.TrickyStoreOSS.CertificateHack
 import io.github.beakthoven.TrickyStoreOSS.CertificateUtils
 import io.github.beakthoven.TrickyStoreOSS.config.PkgConfig
@@ -159,6 +160,7 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                     if (!SecurityLevelInterceptor.updateKeyCertChain(key, publicCert, certificateChain)) {
                         return@runCatching errorReply(ResponseCode.SYSTEM_ERROR, "Unable to persist certificate update")
                     }
+                    AttestationChainCache.remove(key.uid, key.alias)
                     Logger.i("updateSubcomponent: swallowed for forged key uid=$callingUid alias=${key.alias}")
                     return@runCatching successReply()
                 }
@@ -167,8 +169,10 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                     // so the next read re-hacks the new chain instead of replaying the stale one
                     SecurityLevelInterceptor.patchedResponses.remove(key)
                     SecurityLevelInterceptor.skipLeafHacks.remove(key)
+                    AttestationChainCache.remove(key.uid, key.alias)
                     Logger.i("updateSubcomponent: forwarded, cache dropped uid=$callingUid alias=${key.alias}")
                 } else {
+                    keyDescriptor.alias?.let { AttestationChainCache.remove(callingUid, it) }
                     Logger.i("updateSubcomponent: could not resolve alias for nspace=${keyDescriptor.nspace}")
                 }
                 null
@@ -455,6 +459,7 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                     if (resolved?.allowed == true) {
                         SecurityLevelInterceptor.patchedResponses.remove(resolved.key)
                         SecurityLevelInterceptor.skipLeafHacks.remove(resolved.key)
+                        AttestationChainCache.remove(resolved.key.uid, resolved.key.alias)
                         Logger.i(
                             "Invalidated cached response for uid=$callingUid alias=${resolved.key.alias} after updateSubcomponent"
                         )
@@ -511,10 +516,17 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                     if (cached != null) return createTypedObjectReply(cached)
                     val chain = CertificateUtils.run { response.getCertificateChain() }
                     if (chain != null) {
-                        val newChain = CertificateHack.hackCertificateChain(chain, presentationUid)
+                        val levels = CertificateHack.AttestationLevels.resolve(chain, presentationUid)
+                        val newChain =
+                            CertificateHack.hackCertificateChain(
+                                chain,
+                                presentationUid,
+                                cachedKey?.alias ?: descriptor.alias,
+                                levels,
+                            )
                         response.putCertificateChain(newChain).getOrThrow()
                         response.metadata?.authorizations =
-                            CertificateHack.patchAuthorizations(response.metadata?.authorizations, presentationUid)
+                            CertificateHack.patchAuthorizations(response.metadata?.authorizations, levels)
                         if (cachedKey != null) SecurityLevelInterceptor.patchedResponses[cachedKey] = response
                         Logger.d("Hacked certificate for uid=$callingUid")
                         return createTypedObjectReply(response)

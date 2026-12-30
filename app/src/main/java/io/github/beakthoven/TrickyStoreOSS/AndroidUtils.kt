@@ -199,7 +199,8 @@ object AndroidUtils {
         )
 
     val osVersion: Int
-        get() = CachedAttestData?.osVersion ?: osVersionMap[Build.VERSION.SDK_INT] ?: 170000
+        get() = CachedAttestData?.teeOsVersion ?: CachedAttestData?.osVersion
+            ?: osVersionMap[Build.VERSION.SDK_INT] ?: 170000
 
     private val attestVersionMap =
         mapOf(

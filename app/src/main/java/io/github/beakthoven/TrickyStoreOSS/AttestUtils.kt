@@ -44,6 +44,7 @@ object AttestUtils {
         val keymasterVersion: Int?,
         val osVersion: Int?,
         val moduleHash: ByteArray?,
+        val teeOsVersion: Int? = null,
     )
 
     enum class ProbeStatus { AVAILABLE, FAILED, UNAVAILABLE }
@@ -170,7 +171,15 @@ object AttestUtils {
                     ?: return ProbeResult(ProbeStatus.FAILED, failureCategory = "missing_certificate")
                 val parsed = parseAttestationData(certificate, challenge)
                     ?: return ProbeResult(ProbeStatus.FAILED, failureCategory = "invalid_attestation")
-                ProbeResult(ProbeStatus.AVAILABLE, parsed)
+                // Prefer the TEE's own OS_VERSION authorization over the cert extension:
+                // another keystore hook may have spoofed the probe's certificate, while
+                // the key characteristics still reflect the real hardware OS version.
+                val teeOsVersion =
+                    metadata.authorizations?.firstOrNull {
+                        it.securityLevel == SecurityLevel.TRUSTED_ENVIRONMENT &&
+                            it.keyParameter?.tag == Tag.OS_VERSION
+                    }?.keyParameter?.value?.integer
+                ProbeResult(ProbeStatus.AVAILABLE, parsed.copy(teeOsVersion = teeOsVersion))
             } catch (e: ServiceSpecificException) {
                 serviceFailure(e)
             } catch (e: Exception) {

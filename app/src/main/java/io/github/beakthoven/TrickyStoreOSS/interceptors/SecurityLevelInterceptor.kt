@@ -27,6 +27,7 @@ import android.system.keystore2.KeyPermission
 import android.system.keystore2.ResponseCode
 import androidx.annotation.Keep
 import io.github.beakthoven.TrickyStoreOSS.AndroidUtils
+import io.github.beakthoven.TrickyStoreOSS.AttestationChainCache
 import io.github.beakthoven.TrickyStoreOSS.CertificateGen
 import io.github.beakthoven.TrickyStoreOSS.CertificateHack
 import io.github.beakthoven.TrickyStoreOSS.CertificateUtils
@@ -322,6 +323,7 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
                 perBootRemaining.remove(k)
                 grants.values.removeIf { it.key == k }
                 CertificateHack.leafAlgorithms.remove(CertificateHack.KeyIdentifier(alias, uid))
+                AttestationChainCache.remove(uid, alias)
                 true
             }
         }
@@ -330,6 +332,7 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
         fun invalidatePatchedResponses() {
             patchedResponses.clear()
             CertificateHack.clearLeafAlgorithms()
+            AttestationChainCache.clear()
         }
     }
 
@@ -408,7 +411,15 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
                 if (attestationKeyDescriptor != null) {
                     val designated = resolveAuthorizedKey(callingUid, attestationKeyDescriptor, AccessAction.USE)
                     if (designated?.info == null) {
-                        return if (PkgConfig.needHack(callingUid)) forwardKeygen(keyDescriptor.alias, startNanos) else Skip
+                        // App-owned hardware attestation key: the child key MUST be created by
+                        // the same TEE backend. Forcing it to software breaks hardware wrapped
+                        // key import (-33 INVALID_KEY_BLOB) and TEE usage-count enforcement,
+                        // producing the Honeypot A10 H3a/H4a control-vs-experiment differential.
+                        return if (PkgConfig.needHack(callingUid) || PkgConfig.needGenerate(callingUid)) {
+                            forwardKeygen(keyDescriptor.alias, startNanos)
+                        } else {
+                            Skip
+                        }
                     }
                     if (!designated.allowed) return errorReply(ResponseCode.PERMISSION_DENIED, "USE permission not granted")
                     if (designated.info.params.purpose != listOf(KeyPurpose.ATTEST_KEY)) {
@@ -566,9 +577,11 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
                         val rest = metadata.certificateChain?.toCertificates() ?: emptyList()
                         (listOf<Certificate>(leaf) + rest).toTypedArray()
                     }
-                val patched = CertificateHack.hackCertificateChain(chain, callingUid)
+                val levels = CertificateHack.AttestationLevels.resolve(chain, callingUid)
+                val patched =
+                    CertificateHack.hackCertificateChain(chain, callingUid, keyDescriptor.alias, levels)
                 metadata.putCertificateChain(patched).getOrThrow()
-                metadata.authorizations = CertificateHack.patchAuthorizations(metadata.authorizations, callingUid)
+                metadata.authorizations = CertificateHack.patchAuthorizations(metadata.authorizations, levels)
                 val response =
                     KeyEntryResponse().apply {
                         this.metadata = metadata

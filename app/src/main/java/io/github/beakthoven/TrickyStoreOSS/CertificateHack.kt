@@ -7,6 +7,7 @@ package io.github.beakthoven.TrickyStoreOSS
 
 import android.hardware.security.keymint.KeyParameter
 import android.hardware.security.keymint.KeyParameterValue
+import android.hardware.security.keymint.SecurityLevel
 import android.hardware.security.keymint.Tag
 import android.system.keystore2.Authorization
 import io.github.beakthoven.TrickyStoreOSS.logging.Logger
@@ -34,25 +35,84 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 object CertificateHack {
     data class KeyIdentifier(val alias: String, val uid: Int)
 
+    /**
+     * One set of OS / patch levels used for BOTH the attestation extension and
+     * KeyCharacteristics. null means "leave the real TEE value untouched"
+     * (device_default); AndroidUtils.DO_NOT_REPORT means "omit the tag" (no).
+     * Keeping both sides derived from the same values is what makes Honeypot A10
+     * H1/H1b closed.
+     */
+    data class AttestationLevels(
+        val osVersion: Int?,
+        val osPatch: Int?,
+        val vendorPatch: Int?,
+        val bootPatch: Int?,
+    ) {
+        fun overrideFor(tag: Int): Int? =
+            when (tag) {
+                Tag.OS_VERSION -> osVersion
+                Tag.OS_PATCHLEVEL -> osPatch
+                Tag.VENDOR_PATCHLEVEL -> vendorPatch
+                Tag.BOOT_PATCHLEVEL -> bootPatch
+                else -> null
+            }
+
+        fun explicitOverrides(): List<Pair<Int, Int>> =
+            listOf(
+                Tag.OS_VERSION to osVersion,
+                Tag.OS_PATCHLEVEL to osPatch,
+                Tag.VENDOR_PATCHLEVEL to vendorPatch,
+                Tag.BOOT_PATCHLEVEL to bootPatch,
+            ).mapNotNull { (tag, value) -> value?.let { tag to it } }
+
+        companion object {
+            /** Fallback when only the UID is known (no certificate to inspect). */
+            fun forUid(uid: Int): AttestationLevels =
+                AttestationLevels(
+                    osVersion = AndroidUtils.osVersion,
+                    osPatch = AndroidUtils.patchLevelOverride(uid),
+                    vendorPatch = AndroidUtils.vendorPatchLevelOverride(uid),
+                    bootPatch = AndroidUtils.bootPatchLevelOverride(uid),
+                )
+
+            /**
+             * Resolve from the real TEE leaf certificate plus config overrides. The
+             * OS version comes from the TEE's own tag 705 (not from the startup probe,
+             * which another module may have spoofed) so cert and KeyCharacteristics
+             * both report the truthful hardware OS version.
+             */
+            fun resolve(chain: Array<Certificate>, uid: Int): AttestationLevels {
+                val original = teeTags(chain)
+                return AttestationLevels(
+                    osVersion = original[705] ?: AndroidUtils.osVersion,
+                    osPatch = AndroidUtils.patchLevelOverride(uid),
+                    vendorPatch = AndroidUtils.vendorPatchLevelOverride(uid),
+                    bootPatch = AndroidUtils.bootPatchLevelOverride(uid),
+                )
+            }
+        }
+    }
+
     val leafAlgorithms = ConcurrentHashMap<KeyIdentifier, String>()
 
-    fun patchAuthorizations(authorizations: Array<Authorization>?, uid: Int): Array<Authorization>? {
+    /** Keep existing callers working; they get config-derived levels. */
+    fun patchAuthorizations(authorizations: Array<Authorization>?, uid: Int): Array<Authorization>? =
+        patchAuthorizations(authorizations, AttestationLevels.forUid(uid))
+
+    fun patchAuthorizations(authorizations: Array<Authorization>?, levels: AttestationLevels): Array<Authorization>? {
         if (authorizations == null) return null
-        val os = AndroidUtils.patchLevelOverride(uid)
-        val vendor = AndroidUtils.vendorPatchLevelOverride(uid)
-        val boot = AndroidUtils.bootPatchLevelOverride(uid)
-        return authorizations
-            .mapNotNull { auth ->
-                val tag = auth.keyParameter.tag
-                val override =
-                    when (tag) {
-                        Tag.OS_PATCHLEVEL -> os
-                        Tag.VENDOR_PATCHLEVEL -> vendor
-                        Tag.BOOT_PATCHLEVEL -> boot
-                        else -> return@mapNotNull auth
-                    }
-                if (override == null) return@mapNotNull auth // device_default: keep the real value
-                if (override == AndroidUtils.DO_NOT_REPORT) return@mapNotNull null // "no": omit
+        val result = ArrayList<Authorization>(authorizations.size + 4)
+        val seen = HashSet<Int>()
+        for (auth in authorizations) {
+            val tag = auth.keyParameter.tag
+            val override = levels.overrideFor(tag)
+            if (override == AndroidUtils.DO_NOT_REPORT) continue
+            if (override == null) {
+                result.add(auth)
+                continue
+            }
+            seen.add(tag)
+            result.add(
                 Authorization().apply {
                     securityLevel = auth.securityLevel
                     keyParameter =
@@ -60,16 +120,35 @@ object CertificateHack {
                             this.tag = tag
                             this.value = KeyParameterValue.integer(override)
                         }
-                }
-            }
-            .toTypedArray()
+                },
+            )
+        }
+        // If the TEE cert carries a tag that the authorization list omitted, add the
+        // matching TEE authorization rather than letting cert and characteristics diverge.
+        val teeLevel =
+            authorizations.firstOrNull { it.keyParameter.tag == Tag.OS_VERSION }?.securityLevel
+                ?: SecurityLevel.TRUSTED_ENVIRONMENT
+        for ((tag, value) in levels.explicitOverrides()) {
+            if (value == AndroidUtils.DO_NOT_REPORT || tag in seen) continue
+            result.add(
+                Authorization().apply {
+                    securityLevel = teeLevel
+                    keyParameter =
+                        KeyParameter().apply {
+                            this.tag = tag
+                            this.value = KeyParameterValue.integer(value)
+                        }
+                },
+            )
+        }
+        return result.toTypedArray()
     }
 
     fun clearLeafAlgorithms() {
         leafAlgorithms.clear()
     }
 
-    private fun hackLeaf(certificateChain: Array<Certificate>, uid: Int): Array<Certificate> {
+    private fun hackLeaf(certificateChain: Array<Certificate>, levels: AttestationLevels): Array<Certificate> {
         val leaf =
             CertificateUtils.certificateFactory.generateCertificate(ByteArrayInputStream(certificateChain[0].encoded))
                 as X509Certificate
@@ -103,7 +182,7 @@ object CertificateHack {
                 leafHolder.subject,
                 leafHolder.subjectPublicKeyInfo,
             )
-        builder.addExtension(hackAttestExtension(rootOfTrust, vector, encodables, teeIndex, uid))
+        builder.addExtension(hackAttestExtension(rootOfTrust, vector, encodables, teeIndex, levels))
         leafHolder.extensions.extensionOIDs.forEach { oid ->
             if (oid.id != ATTESTATION_OID.id) builder.addExtension(leafHolder.getExtension(oid))
         }
@@ -128,10 +207,25 @@ object CertificateHack {
         return certs.toTypedArray()
     }
 
-    fun hackCertificateChain(certificateChain: Array<Certificate>?, uid: Int): Array<Certificate> {
+    fun hackCertificateChain(
+        certificateChain: Array<Certificate>?,
+        uid: Int,
+        alias: String? = null,
+        levels: AttestationLevels? = null,
+    ): Array<Certificate> {
         if (certificateChain == null) throw UnsupportedOperationException("Certificate chain is null!")
         return try {
-            hackLeaf(certificateChain, uid)
+            val realPubKey = certificateChain[0].publicKey.encoded
+            if (alias != null) {
+                AttestationChainCache.resolve(uid, alias, realPubKey)?.let { cached ->
+                    Logger.d("Reusing cached attestation chain for uid=$uid alias=$alias")
+                    return cached
+                }
+            }
+            val resolvedLevels = levels ?: AttestationLevels.resolve(certificateChain, uid)
+            val hacked = hackLeaf(certificateChain, resolvedLevels)
+            if (alias != null) AttestationChainCache.store(uid, alias, realPubKey, hacked)
+            hacked
         } catch (t: Throwable) {
             Logger.e("Failed to hack certificate chain", t)
             certificateChain
@@ -163,7 +257,7 @@ object CertificateHack {
                     as X509Certificate
             if (leaf.getExtensionValue(ATTESTATION_OID.id) == null) return certificate
             leafAlgorithms[KeyIdentifier(alias, uid)] = leaf.publicKey.algorithm
-            val hacked = hackLeaf(arrayOf(leaf), uid)
+            val hacked = hackCertificateChain(arrayOf(leaf), uid, alias)
             hacked[0].encoded
         } catch (t: Throwable) {
             Logger.e("Failed to hack user certificate", t)
@@ -176,7 +270,7 @@ object CertificateHack {
         vector: ASN1EncodableVector,
         originalEncodables: Array<ASN1Encodable>,
         teeIndex: Int,
-        uid: Int,
+        levels: AttestationLevels,
     ): Extension {
         val verifiedBootKey = AndroidUtils.bootKey
         var verifiedBootHash: ByteArray? = null
@@ -202,33 +296,34 @@ object CertificateHack {
             )
         val hackedRootOfTrust = DERSequence(rootOfTrustElements)
 
-        val osPatch = AndroidUtils.patchLevelOverride(uid)
-        val vendorPatch = AndroidUtils.vendorPatchLevelOverride(uid)
-        val bootPatch = AndroidUtils.bootPatchLevelOverride(uid)
-
         val rebuilt = mutableListOf<ASN1TaggedObject>()
         for (i in 0 until vector.size()) {
             val obj = vector.get(i)
             if (obj !is ASN1TaggedObject) continue
-            // 704 (root of trust) and 705 (os version) are always rebuilt. A patch level is
-            // stripped only when overridden or omitted; device_default (null) keeps the
-            // original, correctly-sourced value (e.g. boot from the boot image header).
+            // 704 (root of trust) is always rebuilt. An OS/patch tag is stripped only
+            // when we have an explicit value or omission for it; null signals
+            // device_default (keep the original, correctly-sourced TEE value).
             when (obj.tagNo) {
-                704,
-                705 -> continue
-                706 -> if (osPatch != null) continue
-                718 -> if (vendorPatch != null) continue
-                719 -> if (bootPatch != null) continue
+                704 -> continue
+                705 -> if (levels.osVersion != null) continue
+                706 -> if (levels.osPatch != null) continue
+                718 -> if (levels.vendorPatch != null) continue
+                719 -> if (levels.bootPatch != null) continue
             }
             rebuilt.add(obj)
         }
-        rebuilt.add(DERTaggedObject(true, 705, ASN1Integer(AndroidUtils.osVersion.toLong())))
-        if (osPatch != null && osPatch != AndroidUtils.DO_NOT_REPORT)
-            rebuilt.add(DERTaggedObject(true, 706, ASN1Integer(osPatch.toLong())))
-        if (vendorPatch != null && vendorPatch != AndroidUtils.DO_NOT_REPORT)
-            rebuilt.add(DERTaggedObject(true, 718, ASN1Integer(vendorPatch.toLong())))
-        if (bootPatch != null && bootPatch != AndroidUtils.DO_NOT_REPORT)
-            rebuilt.add(DERTaggedObject(true, 719, ASN1Integer(bootPatch.toLong())))
+        val newTags =
+            listOf(
+                705 to levels.osVersion,
+                706 to levels.osPatch,
+                718 to levels.vendorPatch,
+                719 to levels.bootPatch,
+            )
+        for ((tag, value) in newTags) {
+            if (value != null && value != AndroidUtils.DO_NOT_REPORT) {
+                rebuilt.add(DERTaggedObject(true, tag, ASN1Integer(value.toLong())))
+            }
+        }
         rebuilt.add(DERTaggedObject(704, hackedRootOfTrust))
         rebuilt.sortBy { it.tagNo }
 
@@ -247,4 +342,25 @@ object CertificateHack {
         if (list !is ASN1Sequence) return false
         return list.toArray().any { it is ASN1TaggedObject && it.tagNo == 704 }
     }
+
+    private fun teeTags(chain: Array<Certificate>): Map<Int, Int> =
+        runCatching {
+            val leaf =
+                CertificateUtils.certificateFactory.generateCertificate(ByteArrayInputStream(chain[0].encoded))
+                    as X509Certificate
+            val extension = X509CertificateHolder(leaf.encoded).getExtension(ATTESTATION_OID)
+                ?: return@runCatching emptyMap()
+            val encodables = ASN1Sequence.getInstance(extension.extnValue.octets).toArray()
+            val teeIndex = if (containsRootOfTrust(encodables[6])) 6 else 7
+            val tags = HashMap<Int, Int>()
+            (encodables[teeIndex] as ASN1Sequence).forEach { item ->
+                val tagged = item as? ASN1TaggedObject ?: return@forEach
+                if (tagged.tagNo !in setOf(705, 706, 718, 719)) return@forEach
+                runCatching { ASN1Integer.getInstance(tagged.baseObject.toASN1Primitive()).value.toInt() }
+                    .getOrNull()?.let { tags[tagged.tagNo] = it }
+            }
+            tags
+        }
+            .onFailure { Logger.w("Failed to read TEE attestation tags: ${it.javaClass.simpleName}") }
+            .getOrDefault(emptyMap())
 }
