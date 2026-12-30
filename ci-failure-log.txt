@@ -1,0 +1,208 @@
+=== Gradle output (tail 400) ===
+16:> Task :stub:preBuild UP-TO-DATE
+17:> Task :app:preBuild UP-TO-DATE
+18:> Task :app:preReleaseBuild UP-TO-DATE
+19:> Task :stub:preReleaseBuild UP-TO-DATE
+20:> Task :stub:generateReleaseResources
+21:> Task :stub:packageReleaseResources
+22:> Task :stub:processReleaseNavigationResources
+23:> Task :stub:javaPreCompileRelease
+24:> Task :stub:extractProguardFiles
+25:> Task :stub:parseReleaseLocalResources
+26:> Task :stub:prepareLintJarForPublish
+27:> Task :stub:checkReleaseAarMetadata
+28:> Task :stub:extractDeepLinksForAarRelease
+29:> Task :stub:generateReleaseAssets UP-TO-DATE
+30:> Task :stub:generateReleaseRFile
+31:> Task :stub:processReleaseManifest
+32:> Task :stub:mergeReleaseAssets
+33:> Task :stub:compileReleaseKotlin NO-SOURCE
+34:> Task :stub:compileReleaseJavaWithJavac
+35:> Task :stub:processReleaseJavaRes NO-SOURCE
+36:> Task :stub:bundleLibRuntimeToJarRelease
+37:> Task :stub:bundleLibCompileToJarRelease
+38:> Task :stub:generateReleaseLintModel
+39:> Task :stub:createFullJarRelease
+40:> Task :stub:extractReleaseAnnotations
+41:> Task :stub:mergeReleaseGeneratedProguardFiles
+42:> Task :stub:mergeReleaseConsumerProguardFiles
+43:> Task :stub:prepareReleaseArtProfile
+44:> Task :stub:writeReleaseAarMetadata
+45:> Task :stub:writeReleaseLintModelMetadata
+46:> Task :stub:mergeReleaseJavaResource
+47:> Task :stub:generateReleaseLintVitalModel
+48:> Task :stub:syncReleaseLibJars
+49:> Task :stub:bundleReleaseLocalLintAar
+50:> Task :stub:mergeReleaseJniLibFolders
+51:> Task :stub:mergeReleaseNativeLibs NO-SOURCE
+52:> Task :stub:stripReleaseDebugSymbols NO-SOURCE
+53:> Task :stub:copyReleaseJniLibsProjectAndLocalJars
+54:> Task :stub:bundleReleaseAar
+55:> Task :stub:mapReleaseSourceSetPaths
+56:> Task :stub:mergeReleaseResources
+57:> Task :stub:preDebugBuild UP-TO-DATE
+58:> Task :stub:generateDebugResources FROM-CACHE
+59:> Task :stub:packageDebugResources
+60:> Task :stub:processDebugNavigationResources FROM-CACHE
+61:> Task :stub:parseDebugLocalResources FROM-CACHE
+62:> Task :stub:generateDebugRFile FROM-CACHE
+63:> Task :stub:compileDebugKotlin NO-SOURCE
+64:> Task :stub:javaPreCompileDebug FROM-CACHE
+65:> Task :stub:compileDebugJavaWithJavac FROM-CACHE
+66:> Task :stub:verifyReleaseResources
+67:> Task :stub:assembleRelease
+68:> Task :stub:bundleLibCompileToJarDebug
+69:> Task :stub:checkDebugAarMetadata
+70:> Task :stub:mergeDebugJniLibFolders
+71:> Task :stub:mergeDebugNativeLibs NO-SOURCE
+72:> Task :stub:stripDebugDebugSymbols NO-SOURCE
+73:> Task :stub:copyDebugJniLibsProjectAndLocalJars
+74:> Task :stub:extractDebugAnnotations FROM-CACHE
+75:> Task :stub:extractDeepLinksForAarDebug FROM-CACHE
+76:> Task :stub:generateDebugAssets UP-TO-DATE
+77:> Task :stub:mergeDebugAssets
+78:> Task :stub:mergeDebugGeneratedProguardFiles
+79:> Task :stub:mergeDebugConsumerProguardFiles
+80:> Task :stub:prepareDebugArtProfile
+81:> Task :stub:processDebugManifest FROM-CACHE
+82:> Task :stub:processDebugJavaRes NO-SOURCE
+83:> Task :stub:mergeDebugJavaResource
+84:> Task :stub:writeDebugAarMetadata
+85:> Task :stub:syncDebugLibJars
+86:> Task :stub:bundleDebugAar
+87:> Task :stub:assembleDebug
+88:> Task :stub:generateReleaseLintReportModel
+89:> Task :app:configureCMakeRelease[arm64-v8a]
+90:> Task :stub:lintVitalAnalyzeRelease
+91:> Task :stub:lintAnalyzeRelease
+92:> Task :stub:lintReportRelease
+93:> Task :stub:lintRelease
+94:> Task :app:buildCMakeRelease[arm64-v8a]
+95:> Task :app:configureCMakeRelease[armeabi-v7a]
+96:> Task :app:buildCMakeRelease[armeabi-v7a]
+97:> Task :app:configureCMakeRelease[x86]
+98:> Task :app:buildCMakeRelease[x86]
+99:> Task :app:configureCMakeRelease[x86_64]
+100:> Task :app:buildCMakeRelease[x86_64]
+101:> Task :app:mergeReleaseJniLibFolders
+102:> Task :app:mergeReleaseNativeLibs
+103:> Task :app:checkReleaseDuplicateClasses
+104:> Task :app:generateReleaseResources FROM-CACHE
+105:> Task :app:packageReleaseResources
+106:> Task :app:processReleaseNavigationResources
+107:> Task :app:parseReleaseLocalResources FROM-CACHE
+108:> Task :app:javaPreCompileRelease FROM-CACHE
+109:> Task :app:mergeReleaseArtProfile
+110:> Task :app:generateReleaseRFile
+111:> Task :app:stripReleaseDebugSymbols
+112:> Task :app:checkReleaseAarMetadata
+113:> Task :app:extractReleaseNativeSymbolTables
+114:> Task :app:mapReleaseSourceSetPaths
+115:> Task :app:compileReleaseNavigationResources
+116:> Task :app:mergeReleaseNativeDebugMetadata
+117:> Task :app:mergeReleaseResources
+118:> Task :app:createReleaseCompatibleScreenManifests
+119:> Task :app:extractDeepLinksRelease
+120:> Task :app:processReleaseMainManifest
+121:> Task :app:processReleaseManifest
+122:> Task :app:extractProguardFiles
+123:> Task :app:mergeReleaseStartupProfile
+124:> Task :app:generateReleaseAssets UP-TO-DATE
+125:> Task :app:processReleaseManifestForPackage
+126:> Task :app:mergeReleaseAssets
+127:> Task :app:compressReleaseAssets
+128:> Task :app:extractReleaseVersionControlInfo
+129:> Task :app:collectReleaseDependencies
+130:> Task :app:processReleaseResources
+131:> Task :app:sdkReleaseDependencyData
+132:> Task :app:writeReleaseAppMetadata
+133:> Task :app:writeReleaseSigningConfigVersions
+134:> Task :app:preDebugBuild UP-TO-DATE
+135:> Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
+136:> Task :app:generateDebugResources FROM-CACHE
+137:> Task :app:packageDebugResources
+138:> Task :app:processDebugNavigationResources FROM-CACHE
+139:> Task :app:parseDebugLocalResources FROM-CACHE
+140:> Task :app:generateDebugRFile FROM-CACHE
+141:> Task :app:javaPreCompileDebug FROM-CACHE
+142:> Task :app:optimizeReleaseResources
+143:> Task :app:generateDebugAssets UP-TO-DATE
+144:> Task :app:mergeDebugAssets
+145:> Task :app:compressDebugAssets
+146:> Task :app:generateDebugGlobalSynthetics
+147:> Task :app:desugarDebugFileDependencies
+148:> Task :app:checkDebugDuplicateClasses
+149:> Task :app:checkDebugAarMetadata
+151:> Task :app:compileReleaseKotlin
+152:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:233:21 Argument type mismatch: actual type is 'EllipticCurve!', but 'ECCurve!' was expected.
+153:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:234:26 Unresolved reference 'g'.
+154:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:235:26 Unresolved reference 'n'.
+155:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:236:55 Unresolved reference 'h'.
+156:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:237:26 Unresolved reference 'seed'.
+157:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:241:20 Class '<anonymous>' is not abstract and does not implement abstract member:
+159:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:246:17 'generate' overrides nothing.
+161:> Task :app:compileDebugKotlin FAILED
+162:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:233:21 Argument type mismatch: actual type is 'EllipticCurve!', but 'ECCurve!' was expected.
+163:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:234:26 Unresolved reference 'g'.
+164:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:235:26 Unresolved reference 'n'.
+165:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:236:55 Unresolved reference 'h'.
+166:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:237:26 Unresolved reference 'seed'.
+167:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:241:20 Class '<anonymous>' is not abstract and does not implement abstract member:
+169:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:246:17 'generate' overrides nothing.
+171:> Task :app:compileReleaseKotlin FAILED
+172:> Task :app:mergeExtDexDebug
+185:FAILURE: Build completed with 2 failures.
+259:Caused by: org.gradle.workers.internal.DefaultWorkerExecutor$WorkExecutionException: A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+378:Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilation error. See log for more details
+461:Caused by: org.gradle.workers.internal.DefaultWorkerExecutor$WorkExecutionException: A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+583:Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilation error. See log for more details
+630:BUILD FAILED in 1m 59s
+
+150-
+151-> Task :app:compileReleaseKotlin
+152:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:233:21 Argument type mismatch: actual type is 'EllipticCurve!', but 'ECCurve!' was expected.
+153:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:234:26 Unresolved reference 'g'.
+154:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:235:26 Unresolved reference 'n'.
+155:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:236:55 Unresolved reference 'h'.
+156:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:237:26 Unresolved reference 'seed'.
+157:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:241:20 Class '<anonymous>' is not abstract and does not implement abstract member:
+158-fun getSignature(): ByteArray!
+159:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:246:17 'generate' overrides nothing.
+160-
+161-> Task :app:compileDebugKotlin FAILED
+162:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:233:21 Argument type mismatch: actual type is 'EllipticCurve!', but 'ECCurve!' was expected.
+163:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:234:26 Unresolved reference 'g'.
+164:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:235:26 Unresolved reference 'n'.
+165:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:236:55 Unresolved reference 'h'.
+166:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:237:26 Unresolved reference 'seed'.
+167:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:241:20 Class '<anonymous>' is not abstract and does not implement abstract member:
+168-fun getSignature(): ByteArray!
+169:e: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/app/src/main/java/io/github/beakthoven/TrickyStoreOSS/CertificateHack.kt:246:17 'generate' overrides nothing.
+170-
+171-> Task :app:compileReleaseKotlin FAILED
+172-> Task :app:mergeExtDexDebug
+173-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run-1798601087218.json
+174-
+175-2 problems were found storing the configuration cache.
+176-- Task `:app:prepareModuleFilesDebug` of type `org.gradle.api.DefaultTask`: cannot serialize Gradle script object references as these are not supported with the configuration cache.
+177-  See https://docs.gradle.org/9.8.1/userguide/configuration_cache_requirements.html#config_cache:requirements:disallowed_types
+178-- Task `:app:prepareModuleFilesRelease` of type `org.gradle.api.DefaultTask`: cannot serialize Gradle script object references as these are not supported with the configuration cache.
+179-  See https://docs.gradle.org/9.8.1/userguide/configuration_cache_requirements.html#config_cache:requirements:disallowed_types
+180-
+181-See the complete report at file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/build/reports/configuration-cache/7rei3420lq8f100v6zhk3tkfg/cb696zwca0rdriknjuti4mje/configuration-cache-report.html
+--
+183-[Incubating] Problems report is available at: file:///home/runner/work/TrickyStoreOSS/TrickyStoreOSS/build/reports/problems/problems-report.html
+184-
+185:FAILURE: Build completed with 2 failures.
+186-
+187-1: Task failed with an exception.
+188------------
+189-* What went wrong:
+190-Execution failed for task ':app:compileDebugKotlin' (registered by plugin 'com.android.internal.application').
+191-> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+192-   > Compilation error. See log for more details
+193-
+194-* Try:
+195-> Run with --info or --debug option to get more log output.
+196-> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+197-> Get more help at https://help.gradle.org.
