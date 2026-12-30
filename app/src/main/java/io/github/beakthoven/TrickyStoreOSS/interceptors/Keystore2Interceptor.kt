@@ -293,10 +293,17 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                 }
                 // App-owned attestation keys and their TEE-signed children must be read
                 // from the real keystore so the original signature is preserved (A1).
+                // Generate-mode keys are synthesized by this module and never come from
+                // the TEE, so preservation must not apply to them.
+                val preservedUid = authorized?.key?.uid ?: callingUid
                 val preservedKey =
-                    authorized?.key?.takeIf { AttestationChainCache.isPreserved(it.uid, it.alias) }
-                        ?: descriptor.alias?.takeIf { AttestationChainCache.isPreserved(callingUid, it) }
-                            ?.let { SecurityLevelInterceptor.Key(callingUid, it) }
+                    if (PkgConfig.needGenerate(preservedUid)) {
+                        null
+                    } else {
+                        authorized?.key?.takeIf { AttestationChainCache.isPreserved(it.uid, it.alias) }
+                            ?: descriptor.alias?.takeIf { AttestationChainCache.isPreserved(callingUid, it) }
+                                ?.let { SecurityLevelInterceptor.Key(callingUid, it) }
+                    }
                 if (preservedKey != null) {
                     SecurityLevelInterceptor.patchedResponses.remove(preservedKey)
                     return@runCatching Skip
@@ -527,7 +534,10 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                     val alias = cachedKey?.alias ?: descriptor.alias
                         ?: response.metadata?.key?.nspace
                             ?.let { SecurityLevelInterceptor.findAliasForNspace(presentationUid, it) }
-                    if (alias != null && AttestationChainCache.isPreserved(presentationUid, alias)) {
+                    if (alias != null &&
+                        !PkgConfig.needGenerate(presentationUid) &&
+                        AttestationChainCache.isPreserved(presentationUid, alias)
+                    ) {
                         if (cachedKey != null) SecurityLevelInterceptor.patchedResponses.remove(cachedKey)
                         return Skip
                     }
