@@ -16,7 +16,7 @@ KeyMint TEE present, no StrongBox, root via KSUN (kernel untouched).
 | Round | Artifact | Result |
 | --- | --- | --- |
 | 1 (`870234c`) | `Tricky-Store-OSS-v3.1.0-202-870234c-Release.zip` | A10 **H1 EC** fixed (`h1Mismatches` empty), A10 **H3a** fixed (`h3aExpOk=true`), **but** new T1 **A1** regression + A7 and A10 H1b/H4a still open |
-| 2 (`67c9211` / `8e0e1b8`, built at `8cfcb5d`) | `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip` | This document — fixes A1, A7, A10 H1b |
+| 2 (`67c9211` / `77b30c9`, built at `8cfcb5d`) | `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip` | This document — fixes A1, A7, A10 H1b |
 
 Round-2 on-device evidence (before these fixes) is preserved verbatim in §1.
 
@@ -246,7 +246,7 @@ changes.
 * file: `Tricky-Store-OSS-v3.1.0-219-8cfcb5d-Release.zip` (1,362,153 B)
 * `module.prop`: `version=v3.1.0 (219-8cfcb5d-release)`, `versionCode=219`
 * source: branch `arena/7cf22fa0-trickystoreoss`; code commits `6d4c87c`
-  (A1/A7/A10), `1763933` (BC API), `67c9211` (AIDL drift), `8e0e1b8` (generate-mode
+  (A1/A7/A10), `1763933` (BC API), `67c9211` (AIDL drift), `77b30c9` (generate-mode
   guard); CI build commit `8cfcb5d`
 * CI: `Build` workflow (`assembleRelease` + `assembleDebug` + `lintRelease`),
   GitHub Actions run `52672065447` — **success**
