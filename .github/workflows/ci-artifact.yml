@@ -1,0 +1,38 @@
+name: CI Artifact Stash (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  stash:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: arena/7cf22fa0-trickystoreoss
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 26
+
+      - uses: gradle/actions/setup-gradle@v6.4.0
+
+      - name: Build release
+        run: ./gradlew --parallel assembleRelease --stacktrace
+
+      - name: Stash release zip in branch
+        run: |
+          set -e
+          ZIP=$(find out -name "*Release*.zip" | head -1)
+          test -n "$ZIP"
+          cp "$ZIP" ci-module-artifact.zip
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add ci-module-artifact.zip
+          git commit -m "ci: stash built release module zip"
+          git push origin HEAD:arena/7cf22fa0-trickystoreoss
