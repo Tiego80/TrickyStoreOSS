@@ -43,10 +43,11 @@ import org.bouncycastle.crypto.digests.SHA224Digest
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.digests.SHA384Digest
 import org.bouncycastle.crypto.digests.SHA512Digest
-import org.bouncycastle.crypto.params.ECDomainParameters
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
 import org.bouncycastle.crypto.params.ECPrivateKeyParameters
 import org.bouncycastle.crypto.signers.ECDSASigner
 import org.bouncycastle.crypto.signers.HMacDSAKCalculator
+import org.bouncycastle.crypto.util.PrivateKeyFactory
 import org.bouncycastle.operator.ContentSigner
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 
@@ -226,24 +227,19 @@ object CertificateHack {
                         else -> X9ObjectIdentifiers.ecdsa_with_SHA256
                     },
                 )
+            val keyInfo = PrivateKeyInfo.getInstance(privateKey.encoded)
+            val ecParams =
+                PrivateKeyFactory.createKey(keyInfo) as? ECPrivateKeyParameters
+                    ?: throw UnsupportedOperationException("Unsupported EC keybox key: ${privateKey.algorithm}")
             val signer = ECDSASigner(HMacDSAKCalculator(digestFactory()))
-            val spec = privateKey.params
-            val domain =
-                ECDomainParameters(
-                    spec.curve,
-                    spec.g,
-                    spec.n,
-                    java.math.BigInteger.valueOf(spec.h.toLong()),
-                    spec.seed,
-                )
-            signer.init(true, ECPrivateKeyParameters(privateKey.s, domain))
+            signer.init(true, ecParams)
             val out = ByteArrayOutputStream()
             return object : ContentSigner {
                 override fun getAlgorithmIdentifier(): AlgorithmIdentifier = algId
 
                 override fun getOutputStream(): OutputStream = out
 
-                override fun generate(): ByteArray {
+                override fun getSignature(): ByteArray {
                     val message = out.toByteArray()
                     val md = digestFactory()
                     md.update(message, 0, message.size)
