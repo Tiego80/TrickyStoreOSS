@@ -332,7 +332,7 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
         fun invalidatePatchedResponses() {
             patchedResponses.clear()
             CertificateHack.clearLeafAlgorithms()
-            AttestationChainCache.clear()
+            AttestationChainCache.invalidateConfigFingerprint()
         }
     }
 
@@ -577,7 +577,7 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
                         val rest = metadata.certificateChain?.toCertificates() ?: emptyList()
                         (listOf<Certificate>(leaf) + rest).toTypedArray()
                     }
-                val levels = CertificateHack.AttestationLevels.resolve(chain, callingUid)
+                val levels = CertificateHack.AttestationLevels.forUid(callingUid)
                 val patched =
                     CertificateHack.hackCertificateChain(chain, callingUid, keyDescriptor.alias, levels)
                 metadata.putCertificateChain(patched).getOrThrow()

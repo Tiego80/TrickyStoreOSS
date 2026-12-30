@@ -516,7 +516,7 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                     if (cached != null) return createTypedObjectReply(cached)
                     val chain = CertificateUtils.run { response.getCertificateChain() }
                     if (chain != null) {
-                        val levels = CertificateHack.AttestationLevels.resolve(chain, presentationUid)
+                        val levels = CertificateHack.AttestationLevels.forUid(presentationUid)
                         val newChain =
                             CertificateHack.hackCertificateChain(
                                 chain,

@@ -55,6 +55,11 @@ object AttestationChainCache {
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
 
+    /** Forces a fingerprint recompute on config reload without discarding unchanged entries. */
+    fun invalidateConfigFingerprint() {
+        cachedConfigFingerprint = null
+    }
+
     /** Changes whenever inputs to the generated leaf change; forces a single clean rebuild. */
     fun configFingerprint(): String {
         cachedConfigFingerprint?.let { return it }

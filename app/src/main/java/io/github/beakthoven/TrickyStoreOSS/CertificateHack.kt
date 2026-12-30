@@ -66,7 +66,11 @@ object CertificateHack {
             ).mapNotNull { (tag, value) -> value?.let { tag to it } }
 
         companion object {
-            /** Fallback when only the UID is known (no certificate to inspect). */
+            /**
+             * The single source of truth for a UID. osVersion is sourced from the TEE's
+             * own OS_VERSION authorization during the startup probe (not from a possibly
+             * spoofed probe certificate), so it reflects the real hardware OS level.
+             */
             fun forUid(uid: Int): AttestationLevels =
                 AttestationLevels(
                     osVersion = AndroidUtils.osVersion,
@@ -74,22 +78,6 @@ object CertificateHack {
                     vendorPatch = AndroidUtils.vendorPatchLevelOverride(uid),
                     bootPatch = AndroidUtils.bootPatchLevelOverride(uid),
                 )
-
-            /**
-             * Resolve from the real TEE leaf certificate plus config overrides. The
-             * OS version comes from the TEE's own tag 705 (not from the startup probe,
-             * which another module may have spoofed) so cert and KeyCharacteristics
-             * both report the truthful hardware OS version.
-             */
-            fun resolve(chain: Array<Certificate>, uid: Int): AttestationLevels {
-                val original = teeTags(chain)
-                return AttestationLevels(
-                    osVersion = original[705] ?: AndroidUtils.osVersion,
-                    osPatch = AndroidUtils.patchLevelOverride(uid),
-                    vendorPatch = AndroidUtils.vendorPatchLevelOverride(uid),
-                    bootPatch = AndroidUtils.bootPatchLevelOverride(uid),
-                )
-            }
         }
     }
 
@@ -222,7 +210,7 @@ object CertificateHack {
                     return cached
                 }
             }
-            val resolvedLevels = levels ?: AttestationLevels.resolve(certificateChain, uid)
+            val resolvedLevels = levels ?: AttestationLevels.forUid(uid)
             val hacked = hackLeaf(certificateChain, resolvedLevels)
             if (alias != null) AttestationChainCache.store(uid, alias, realPubKey, hacked)
             hacked
@@ -342,25 +330,4 @@ object CertificateHack {
         if (list !is ASN1Sequence) return false
         return list.toArray().any { it is ASN1TaggedObject && it.tagNo == 704 }
     }
-
-    private fun teeTags(chain: Array<Certificate>): Map<Int, Int> =
-        runCatching {
-            val leaf =
-                CertificateUtils.certificateFactory.generateCertificate(ByteArrayInputStream(chain[0].encoded))
-                    as X509Certificate
-            val extension = X509CertificateHolder(leaf.encoded).getExtension(ATTESTATION_OID)
-                ?: return@runCatching emptyMap()
-            val encodables = ASN1Sequence.getInstance(extension.extnValue.octets).toArray()
-            val teeIndex = if (containsRootOfTrust(encodables[6])) 6 else 7
-            val tags = HashMap<Int, Int>()
-            (encodables[teeIndex] as ASN1Sequence).forEach { item ->
-                val tagged = item as? ASN1TaggedObject ?: return@forEach
-                if (tagged.tagNo !in setOf(705, 706, 718, 719)) return@forEach
-                runCatching { ASN1Integer.getInstance(tagged.baseObject.toASN1Primitive()).value.toInt() }
-                    .getOrNull()?.let { tags[tagged.tagNo] = it }
-            }
-            tags
-        }
-            .onFailure { Logger.w("Failed to read TEE attestation tags: ${it.javaClass.simpleName}") }
-            .getOrDefault(emptyMap())
 }
