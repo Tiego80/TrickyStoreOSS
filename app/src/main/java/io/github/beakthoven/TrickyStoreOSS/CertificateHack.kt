@@ -136,12 +136,12 @@ object CertificateHack {
         leafAlgorithms.clear()
     }
 
-    private fun hackLeaf(certificateChain: Array<Certificate>, levels: AttestationLevels): Array<Certificate> {
+    private fun hackLeaf(certificateChain: Array<Certificate>, levels: AttestationLevels): Array<Certificate>? {
         val leaf =
             CertificateUtils.certificateFactory.generateCertificate(ByteArrayInputStream(certificateChain[0].encoded))
                 as X509Certificate
         val leafHolder = X509CertificateHolder(leaf.encoded)
-        val extension = leafHolder.getExtension(ATTESTATION_OID) ?: return certificateChain
+        val extension = leafHolder.getExtension(ATTESTATION_OID) ?: return null
         val encodables = ASN1Sequence.getInstance(extension.extnValue.octets).toArray()
         // Some Android 11 Keymasters emit softwareEnforced/teeEnforced swapped.
         val teeIndex = if (containsRootOfTrust(encodables[6])) 6 else 7
@@ -211,7 +211,7 @@ object CertificateHack {
                 }
             }
             val resolvedLevels = levels ?: AttestationLevels.forUid(uid)
-            val hacked = hackLeaf(certificateChain, resolvedLevels)
+            val hacked = hackLeaf(certificateChain, resolvedLevels) ?: return certificateChain
             if (alias != null) AttestationChainCache.store(uid, alias, realPubKey, hacked)
             hacked
         } catch (t: Throwable) {
