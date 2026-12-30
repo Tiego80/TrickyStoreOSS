@@ -570,28 +570,61 @@ class SecurityLevelInterceptor(private val original: IKeystoreSecurityLevel, pri
                 data.enforceInterface(IKeystoreSecurityLevel.DESCRIPTOR)
                 val keyDescriptor = data.readTypedObject(KeyDescriptor.CREATOR) ?: return@runCatching null
                 recordRealKeygen(keyDescriptor.alias)
+                val attestationKeyDescriptor = data.readTypedObject(KeyDescriptor.CREATOR)
+                val params = data.createTypedArray(KeyParameter.CREATOR) ?: emptyArray()
                 val metadata = reply.readTypedObject(KeyMetadata.CREATOR) ?: return@runCatching null
+                val alias = keyDescriptor.alias
+                val levels = CertificateHack.AttestationLevels.forUid(callingUid)
+
+                // App-owned PURPOSE_ATTEST_KEY keys and their children are signed by the
+                // TEE's attestation key. Re-signing either leaf with the keybox breaks
+                // Cert(K_child).verify(K_attest.pub) (Honeypot A1). Keep the TEE chain
+                // byte-for-byte intact and remember the alias across restarts.
+                val isAppAttestKey =
+                    params.any { it.tag == Tag.PURPOSE && it.value.keyPurpose == KeyPurpose.ATTEST_KEY } ||
+                        metadata.authorizations?.any {
+                            it.keyParameter?.tag == Tag.PURPOSE &&
+                                it.keyParameter?.value?.keyPurpose == KeyPurpose.ATTEST_KEY
+                        } == true
+                if (isAppAttestKey || attestationKeyDescriptor != null) {
+                    if (alias != null) {
+                        val k = Key(callingUid, alias)
+                        AttestationChainCache.remove(callingUid, alias)
+                        AttestationChainCache.markPreserved(callingUid, alias)
+                        patchedResponses.remove(k)
+                        metadata.key?.nspace?.let { nspace ->
+                            if (nspace != 0L) keysByNspace[nspace] = k
+                        }
+                    }
+                    Logger.i("Preserving TEE-signed attestation chain uid=$callingUid alias=$alias")
+                    return@runCatching null
+                }
+
                 val chain =
                     with(CertificateUtils) {
-                        val leaf = metadata.certificate?.toCertificate() ?: return@runCatching null
-                        val rest = metadata.certificateChain?.toCertificates() ?: emptyList()
-                        (listOf<Certificate>(leaf) + rest).toTypedArray()
+                        metadata.certificate?.toCertificate()?.let { leaf ->
+                            val rest = metadata.certificateChain?.toCertificates() ?: emptyList()
+                            (listOf<Certificate>(leaf) + rest).toTypedArray()
+                        }
                     }
-                val levels = CertificateHack.AttestationLevels.forUid(callingUid)
-                val patched =
-                    CertificateHack.hackCertificateChain(chain, callingUid, keyDescriptor.alias, levels)
-                metadata.putCertificateChain(patched).getOrThrow()
-                metadata.authorizations = CertificateHack.patchAuthorizations(metadata.authorizations, levels)
-                val response =
-                    KeyEntryResponse().apply {
-                        this.metadata = metadata
-                        iSecurityLevel = original
-                    }
-                patchedResponses[Key(callingUid, keyDescriptor.alias)] = response
-                metadata.key?.nspace?.let { nspace ->
-                    if (nspace != 0L) keysByNspace[nspace] = Key(callingUid, keyDescriptor.alias)
+                if (chain != null && alias != null) {
+                    AttestationChainCache.remove(callingUid, alias)
+                    val patched = CertificateHack.hackCertificateChain(chain, callingUid, alias, levels)
+                    metadata.putCertificateChain(patched).getOrThrow()
+                    val response =
+                        KeyEntryResponse().apply {
+                            this.metadata = metadata
+                            iSecurityLevel = original
+                        }
+                    patchedResponses[Key(callingUid, alias)] = response
+                    Logger.i("Patched generateKey chain for uid=$callingUid alias=$alias")
                 }
-                Logger.i("Patched generateKey chain for uid=$callingUid alias=${keyDescriptor.alias}")
+                // Apply the same levels to every algorithm, including AES/symmetric keys
+                // that have no certificate (Honeypot A10 H1b EC vs AES parity).
+                metadata.authorizations = CertificateHack.patchAuthorizations(metadata.authorizations, levels)
+                metadata.key?.nspace?.let { nspace ->
+                    if (nspace != 0L && alias != null) keysByNspace[nspace] = Key(callingUid, alias)
+                }
                 typedReply(metadata)
             }
             val result = raw.onFailure { Logger.e("patch generateKey reply", it) }.getOrNull()

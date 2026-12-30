@@ -6,7 +6,9 @@
 package io.github.beakthoven.TrickyStoreOSS.interceptors
 
 import android.annotation.SuppressLint
+import android.hardware.security.keymint.KeyPurpose
 import android.hardware.security.keymint.SecurityLevel
+import android.hardware.security.keymint.Tag
 import android.os.IBinder
 import android.os.Parcel
 import android.system.keystore2.Domain
@@ -289,6 +291,16 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                 if (authorized != null && !authorized.allowed) {
                     return@runCatching errorReply(ResponseCode.PERMISSION_DENIED, "GET_INFO permission not granted")
                 }
+                // App-owned attestation keys and their TEE-signed children must be read
+                // from the real keystore so the original signature is preserved (A1).
+                val preservedKey =
+                    authorized?.key?.takeIf { AttestationChainCache.isPreserved(it.uid, it.alias) }
+                        ?: descriptor.alias?.takeIf { AttestationChainCache.isPreserved(callingUid, it) }
+                            ?.let { SecurityLevelInterceptor.Key(callingUid, it) }
+                if (preservedKey != null) {
+                    SecurityLevelInterceptor.patchedResponses.remove(preservedKey)
+                    return@runCatching Skip
+                }
                 if (authorized?.provenance == SecurityLevelInterceptor.Companion.DescriptorProvenance.GRANT) {
                     val response = authorized.info?.response ?: SecurityLevelInterceptor.patchedResponses[authorized.key]
                     if (response != null) return@runCatching safeTypedObjectReply(response, "grant")
@@ -512,25 +524,36 @@ object Keystore2Interceptor : BaseKeystoreInterceptor() {
                 if (response != null) {
                     val cachedKey = authorized?.key
                     val presentationUid = cachedKey?.uid ?: callingUid
+                    val alias = cachedKey?.alias ?: descriptor.alias
+                        ?: response.metadata?.key?.nspace
+                            ?.let { SecurityLevelInterceptor.findAliasForNspace(presentationUid, it) }
+                    if (alias != null && AttestationChainCache.isPreserved(presentationUid, alias)) {
+                        if (cachedKey != null) SecurityLevelInterceptor.patchedResponses.remove(cachedKey)
+                        return Skip
+                    }
+                    val isAttestKey = response.metadata?.authorizations?.any {
+                        it.keyParameter?.tag == Tag.PURPOSE &&
+                            it.keyParameter?.value?.keyPurpose == KeyPurpose.ATTEST_KEY
+                    } == true
+                    if (isAttestKey) return Skip
                     val cached = cachedKey?.let { SecurityLevelInterceptor.patchedResponses[it] }
                     if (cached != null) return createTypedObjectReply(cached)
+                    val levels = CertificateHack.AttestationLevels.forUid(presentationUid)
                     val chain = CertificateUtils.run { response.getCertificateChain() }
-                    if (chain != null) {
-                        val levels = CertificateHack.AttestationLevels.forUid(presentationUid)
+                    if (chain != null && alias != null) {
                         val newChain =
-                            CertificateHack.hackCertificateChain(
-                                chain,
-                                presentationUid,
-                                cachedKey?.alias ?: descriptor.alias,
-                                levels,
-                            )
+                            CertificateHack.hackCertificateChain(chain, presentationUid, alias, levels)
                         response.putCertificateChain(newChain).getOrThrow()
-                        response.metadata?.authorizations =
-                            CertificateHack.patchAuthorizations(response.metadata?.authorizations, levels)
-                        if (cachedKey != null) SecurityLevelInterceptor.patchedResponses[cachedKey] = response
-                        Logger.d("Hacked certificate for uid=$callingUid")
-                        return createTypedObjectReply(response)
                     }
+                    // Sync TEE characteristics for every algorithm, including AES/symmetric
+                    // keys that have no certificate at all (A10 H1b parity).
+                    response.metadata?.authorizations =
+                        CertificateHack.patchAuthorizations(response.metadata?.authorizations, levels)
+                    if (cachedKey != null && chain != null) {
+                        SecurityLevelInterceptor.patchedResponses[cachedKey] = response
+                    }
+                    Logger.d("Synced attestation cert/chars for uid=$callingUid alias=$alias")
+                    return createTypedObjectReply(response)
                 }
             } catch (t: Throwable) {
                 Logger.w(

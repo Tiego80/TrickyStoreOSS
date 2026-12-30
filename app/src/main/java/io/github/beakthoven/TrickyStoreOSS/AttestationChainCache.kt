@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap
 object AttestationChainCache {
     private const val CACHE_DIR = "/data/adb/tricky_store/attest_cache"
     private const val MAGIC = "TSOSS1"
+    private const val PRESERVED_FILE = "preserved_aliases.txt"
 
     data class Key(val uid: Int, val alias: String)
 
@@ -41,10 +42,15 @@ object AttestationChainCache {
     )
 
     private val memory = ConcurrentHashMap<Key, Entry>()
+    private val preserved = ConcurrentHashMap<Key, Boolean>()
     private val encoder: Base64.Encoder = Base64.getEncoder()
     private val decoder: Base64.Decoder = Base64.getDecoder()
 
     @Volatile private var cachedConfigFingerprint: String? = null
+
+    init {
+        loadPreserved()
+    }
 
     private fun fileFor(key: Key): File {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -113,22 +119,72 @@ object AttestationChainCache {
         writeToDisk(key, entry)
     }
 
+    /** Keys whose TEE-issued chain must stay untouched (app-owned ATTEST_KEY + its children). */
+    fun markPreserved(uid: Int, alias: String) {
+        val key = Key(uid, alias)
+        if (preserved.put(key, true) == null) persistPreserved()
+    }
+
+    fun isPreserved(uid: Int, alias: String): Boolean = preserved.containsKey(Key(uid, alias))
+
+    fun unmarkPreserved(uid: Int, alias: String) {
+        if (preserved.remove(Key(uid, alias)) != null) persistPreserved()
+    }
+
     fun remove(uid: Int, alias: String) = remove(Key(uid, alias))
 
     private fun remove(key: Key) {
         memory.remove(key)
         runCatching { fileFor(key).delete() }
+        if (preserved.remove(key) != null) persistPreserved()
     }
 
     fun clear() {
         memory.clear()
+        preserved.clear()
         cachedConfigFingerprint = null
         runCatching {
             val dir = File(CACHE_DIR)
             if (dir.isDirectory) dir.listFiles()?.forEach { file ->
-                if (file.isFile && file.extension == "chain") file.delete()
+                if (file.isFile && (file.extension == "chain" || file.name == PRESERVED_FILE)) file.delete()
             }
         }
+    }
+
+    private fun preservedFile(): File = File(CACHE_DIR, PRESERVED_FILE)
+
+    private fun loadPreserved() {
+        runCatching {
+            val file = preservedFile()
+            if (!file.isFile) return@runCatching
+            file.readLines().forEach { line ->
+                val parts = line.split('\t')
+                if (parts.size != 2) return@forEach
+                val uid = parts[0].toIntOrNull() ?: return@forEach
+                val alias = String(decoder.decode(parts[1]), Charsets.UTF_8)
+                preserved[Key(uid, alias)] = true
+            }
+        }.onFailure { Logger.w("Failed to load preserved attestation aliases: ${it.javaClass.simpleName}") }
+    }
+
+    private fun persistPreserved() {
+        runCatching {
+            val dir = File(CACHE_DIR)
+            if (!dir.exists() && !dir.mkdirs()) return@runCatching
+            val text = buildString {
+                preserved.keys.sortedWith(compareBy<Key> { it.uid }.thenBy { it.alias }).forEach { key ->
+                    append(key.uid).append('\t')
+                        .append(encoder.encodeToString(key.alias.toByteArray(Charsets.UTF_8))).appendLine()
+                }
+            }
+            val target = preservedFile()
+            val tmp = File(dir, target.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(target)) {
+                target.writeText(text)
+                tmp.delete()
+            }
+        }.onFailure { Logger.w("Failed to persist preserved attestation aliases: ${it.javaClass.simpleName}") }
     }
 
     private fun readFromDisk(key: Key): Entry? =

@@ -12,9 +12,15 @@ import android.hardware.security.keymint.Tag
 import android.system.keystore2.Authorization
 import io.github.beakthoven.TrickyStoreOSS.logging.Logger
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.security.PrivateKey
 import java.security.cert.Certificate
 import java.security.cert.X509Certificate
+import java.security.interfaces.ECPrivateKey
+import java.security.interfaces.RSAPrivateKey
 import java.util.LinkedList
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import org.bouncycastle.asn1.ASN1Boolean
 import org.bouncycastle.asn1.ASN1Encodable
@@ -26,10 +32,22 @@ import org.bouncycastle.asn1.ASN1TaggedObject
 import org.bouncycastle.asn1.DEROctetString
 import org.bouncycastle.asn1.DERSequence
 import org.bouncycastle.asn1.DERTaggedObject
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier
 import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x9.X9ObjectIdentifiers
 import org.bouncycastle.cert.X509CertificateHolder
 import org.bouncycastle.cert.X509v3CertificateBuilder
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.crypto.digests.SHA1Digest
+import org.bouncycastle.crypto.digests.SHA224Digest
+import org.bouncycastle.crypto.digests.SHA256Digest
+import org.bouncycastle.crypto.digests.SHA384Digest
+import org.bouncycastle.crypto.digests.SHA512Digest
+import org.bouncycastle.crypto.params.ECDomainParameters
+import org.bouncycastle.crypto.params.ECPrivateKeyParameters
+import org.bouncycastle.crypto.signers.ECDSASigner
+import org.bouncycastle.crypto.signers.HMacDSAKCalculator
+import org.bouncycastle.operator.ContentSigner
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 
 object CertificateHack {
@@ -175,24 +193,73 @@ object CertificateHack {
             if (oid.id != ATTESTATION_OID.id) builder.addExtension(leafHolder.getExtension(oid))
         }
         val leafDigest = leaf.sigAlgName.substringBefore("with", "SHA256")
-        val keyboxSignerAlgo =
-            when (keybox.keyPair.private) {
-                is java.security.interfaces.ECPrivateKey -> "ECDSA"
-                is java.security.interfaces.RSAPrivateKey -> "RSA"
-                else ->
-                    throw UnsupportedOperationException(
-                        "Unsupported keybox signing key algorithm: ${keybox.keyPair.private.algorithm}"
-                    )
-            }
-        certs.addFirst(
-            JcaX509CertificateConverter()
-                .getCertificate(
-                    builder.build(
-                        JcaContentSignerBuilder("${leafDigest}with$keyboxSignerAlgo").build(keybox.keyPair.private)
-                    )
-                )
-        )
+        val signer = buildLeafSigner(leafDigest, keybox.keyPair.private)
+        certs.addFirst(JcaX509CertificateConverter().getCertificate(builder.build(signer)))
         return certs.toTypedArray()
+    }
+
+    /**
+     * RFC 6979 deterministic ECDSA for EC keyboxes (RSA PKCS#1 v1.5 is already
+     * deterministic). Without this, a cache miss or daemon restart produces a
+     * fresh random ECDSA nonce and mutates the leaf hash of a persistent key even
+     * when the input certificate and keybox are identical (A7 sentinel).
+     */
+    private fun buildLeafSigner(leafDigest: String, privateKey: PrivateKey): ContentSigner {
+        if (privateKey is ECPrivateKey) {
+            val name = leafDigest.uppercase(Locale.US)
+            val digestFactory: () -> org.bouncycastle.crypto.Digest = {
+                when (name) {
+                    "SHA1" -> SHA1Digest()
+                    "SHA224" -> SHA224Digest()
+                    "SHA384" -> SHA384Digest()
+                    "SHA512" -> SHA512Digest()
+                    else -> SHA256Digest()
+                }
+            }
+            val algId =
+                AlgorithmIdentifier(
+                    when (name) {
+                        "SHA1" -> X9ObjectIdentifiers.ecdsa_with_SHA1
+                        "SHA224" -> X9ObjectIdentifiers.ecdsa_with_SHA224
+                        "SHA384" -> X9ObjectIdentifiers.ecdsa_with_SHA384
+                        "SHA512" -> X9ObjectIdentifiers.ecdsa_with_SHA512
+                        else -> X9ObjectIdentifiers.ecdsa_with_SHA256
+                    },
+                )
+            val signer = ECDSASigner(HMacDSAKCalculator(digestFactory()))
+            val spec = privateKey.params
+            val domain =
+                ECDomainParameters(
+                    spec.curve,
+                    spec.g,
+                    spec.n,
+                    java.math.BigInteger.valueOf(spec.h.toLong()),
+                    spec.seed,
+                )
+            signer.init(true, ECPrivateKeyParameters(privateKey.s, domain))
+            val out = ByteArrayOutputStream()
+            return object : ContentSigner {
+                override fun getAlgorithmIdentifier(): AlgorithmIdentifier = algId
+
+                override fun getOutputStream(): OutputStream = out
+
+                override fun generate(): ByteArray {
+                    val message = out.toByteArray()
+                    val md = digestFactory()
+                    md.update(message, 0, message.size)
+                    val hash = ByteArray(md.digestSize)
+                    md.doFinal(hash, 0)
+                    val rs = signer.generateSignature(hash)
+                    return DERSequence(ASN1Integer(rs[0]), ASN1Integer(rs[1])).encoded
+                }
+            }
+        }
+        val keyboxSignerAlgo =
+            when (privateKey) {
+                is RSAPrivateKey -> "RSA"
+                else -> throw UnsupportedOperationException("Unsupported keybox signing key: ${privateKey.algorithm}")
+            }
+        return JcaContentSignerBuilder("${leafDigest}with$keyboxSignerAlgo").build(privateKey)
     }
 
     fun hackCertificateChain(
